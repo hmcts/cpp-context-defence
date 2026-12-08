@@ -10,7 +10,7 @@
 
     <groupId>uk.gov.moj.cpp.defence</groupId>
     <artifactId>defence-parent</artifactId>
-    <version>17.104.106-SNAPSHOT</version>
+    <version>17.104.106-CHD-2208-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <properties>
@@ -35,7 +35,7 @@
         <referencedataoffences.version>17.104.52</referencedataoffences.version>
         <json-generator.version>0.1.0</json-generator.version>
         <criminal-court-public-model.version>${coredomain.version}</criminal-court-public-model.version>
-        <coredomain.version>17.104.6</coredomain.version>
+        <coredomain.version>17.104.7-CHD-2208-SNAPSHOT</coredomain.version>
         <material.version>17.0.79</material.version>
         <referencedata.version>17.104.149</referencedata.version>
         <listing.version>17.104.26</listing.version>
