@@ -36,7 +36,7 @@ import uk.gov.moj.cpp.defence.query.hearing.api.HearingSummary;
 import uk.gov.moj.cpp.defence.query.hearing.api.Hearings;
 import uk.gov.moj.cpp.defence.query.hearing.api.ProsecutionCaseSummary;
 import uk.gov.moj.cpp.defence.query.view.CpsCaseAccessQueryView;
-import uk.gov.moj.cpp.defence.query.view.DefenceQueryService;
+import uk.gov.moj.cpp.defence.query.view.ProsecutorCaseResolver;
 import uk.gov.moj.cpp.defence.refdata.ProsecutorDetails;
 import uk.gov.moj.cpp.defence.service.ProgressionService;
 import uk.gov.moj.cpp.defence.service.ReferenceDataService;
@@ -70,6 +70,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static uk.gov.justice.services.messaging.JsonEnvelope.envelopeFrom;
 import static uk.gov.justice.services.messaging.JsonEnvelope.metadataBuilder;
@@ -161,7 +162,7 @@ public class CpsCaseAccessQueryApiTest {
     private CpsCaseAccessQueryView cpsCaseAccessQueryView;
 
     @Mock
-    DefenceQueryService defenceQueryService;
+    ProsecutorCaseResolver prosecutorCaseResolver;
 
     @Mock
     private Envelope<SearchCaseByUrn> searchCaseByUrnEnvelope;
@@ -713,7 +714,7 @@ public class CpsCaseAccessQueryApiTest {
                 stubbedMetadataBuilder(randomUUID()),
                 prosecutioncaseCaag);
 
-        when(defenceQueryService.getCaseId(any())).thenReturn(caseId);
+        when(prosecutorCaseResolver.resolveCaseIdForProsecution(any(), any())).thenReturn(caseId);
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(any(), any())).thenReturn(prosecutingAuthorityId);
         when(referenceDataService.getProsecutor(any(), any())).thenReturn(Optional.of(createObjectBuilder().add("cpsFlag", true).add("policeFlag", true).add("shortName", "DVLA").build()));
         when(usersGroupQueryService.validateNonCPSUser(any(),any(),any(),any())).thenReturn(true);
@@ -741,7 +742,7 @@ public class CpsCaseAccessQueryApiTest {
                 stubbedMetadataBuilder(randomUUID()),
                 prosecutioncaseCaag);
 
-        when(defenceQueryService.getCaseId(any())).thenReturn(caseId);
+        when(prosecutorCaseResolver.resolveCaseIdForProsecution(any(), any())).thenReturn(caseId);
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(any(), any())).thenReturn(prosecutingAuthorityId);
         when(referenceDataService.getProsecutor(any(), any())).thenReturn(Optional.of(createObjectBuilder().add("cpsFlag", true).add("policeFlag", true).add("shortName", "DVLA").build()));
         when(usersGroupQueryService.validateNonCPSUser(any(),any(),any(),any())).thenReturn(true);
@@ -763,7 +764,7 @@ public class CpsCaseAccessQueryApiTest {
         final UUID prosecutingAuthorityId = randomUUID();
         final UUID authorisedDefendantId = randomUUID();
 
-        when(defenceQueryService.getCaseId(any())).thenReturn(caseId);
+        when(prosecutorCaseResolver.resolveCaseIdForProsecution(any(), any())).thenReturn(caseId);
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(any(), any())).thenReturn(prosecutingAuthorityId);
         when(referenceDataService.getProsecutor(any(), any())).thenReturn(Optional.of(createObjectBuilder().add("cpsFlag", true).add("policeFlag", true).add("shortName", "DVLA").build()));
         when(usersGroupQueryService.validateNonCPSUser(any(),any(),any(),any())).thenReturn(false);
@@ -772,6 +773,33 @@ public class CpsCaseAccessQueryApiTest {
         assertThrows(ForbiddenRequestException.class, ()-> cpsCaseAccessQueryApi.queryProsecutioncaseProsecutorCaag(requestEnvelopeForApiView));
     }
 
+
+    @Test
+    public void shouldForbidProsecutorCaagWhenUrnResolvesToNoCase() {
+        when(prosecutorCaseResolver.resolveCaseIdForProsecution(any(), any())).thenReturn(null);
+
+        assertThrows(ForbiddenRequestException.class, () -> cpsCaseAccessQueryApi.queryProsecutioncaseProsecutorCaag(requestEnvelopeForApiView));
+        verifyNoInteractions(progressionService, referenceDataService, cpsCaseAccessQueryView);
+    }
+
+    @Test
+    public void shouldForbidProsecutorCaagWhenCaseHasNoProsecutor() {
+        when(prosecutorCaseResolver.resolveCaseIdForProsecution(any(), any())).thenReturn(randomUUID());
+        when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(any(), any())).thenReturn(null);
+
+        assertThrows(ForbiddenRequestException.class, () -> cpsCaseAccessQueryApi.queryProsecutioncaseProsecutorCaag(requestEnvelopeForApiView));
+        verifyNoInteractions(referenceDataService, cpsCaseAccessQueryView);
+    }
+
+    @Test
+    public void shouldForbidProsecutorCaagWhenProsecutorIsNotInReferenceData() {
+        when(prosecutorCaseResolver.resolveCaseIdForProsecution(any(), any())).thenReturn(randomUUID());
+        when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(any(), any())).thenReturn(randomUUID());
+        when(referenceDataService.getProsecutor(any(), any())).thenReturn(Optional.empty());
+
+        assertThrows(ForbiddenRequestException.class, () -> cpsCaseAccessQueryApi.queryProsecutioncaseProsecutorCaag(requestEnvelopeForApiView));
+        verifyNoInteractions(cpsCaseAccessQueryView);
+    }
 
     private JsonObject getProsecutionCaseCaagQueryResponsePayload(final UUID authorisedDefendantId) throws IOException {
         final String payload = readFileToString(new File(this.getClass().getClassLoader().getResource("defence.query.prosecutioncase-caag.json").getFile())).replace("DEFENDANT_ID", authorisedDefendantId.toString());

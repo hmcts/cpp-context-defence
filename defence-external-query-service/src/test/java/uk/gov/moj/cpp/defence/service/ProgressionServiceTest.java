@@ -9,6 +9,9 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.core.IsNull.nullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static uk.gov.justice.services.messaging.Envelope.envelopeFrom;
 import static uk.gov.justice.services.messaging.JsonObjects.createArrayBuilder;
@@ -31,14 +34,17 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 import javax.json.JsonObject;
+import javax.json.JsonValue;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -241,6 +247,119 @@ public class ProgressionServiceTest {
 
     private String getCaseIdsAsString(final List<UUID> caseIds) {
         return caseIds.stream().map(Object::toString).collect(Collectors.joining(DELIMITER));
+    }
+
+    @Test
+    public void shouldReturnCaseIdWhenUrnResolvesToGroupMasterCase() {
+        final UUID caseId = randomUUID();
+        final Metadata metadata = metadataWithRandomUUIDAndName().build();
+        when(requester.requestAsAdmin(any(), any())).thenAnswer(groupCaseAnswer(caseId, groupCase(true, true)));
+
+        final Optional<UUID> result = progressionService.findGroupMasterCaseIdByUrn(metadata, "bulk-lead-urn");
+
+        assertThat(result, is(Optional.of(caseId)));
+    }
+
+    @Test
+    public void shouldUpperCaseUrnWhenSearchingProgressionByUrn() {
+        final UUID caseId = randomUUID();
+        final Metadata metadata = metadataWithRandomUUIDAndName().build();
+        when(requester.requestAsAdmin(any(), any())).thenAnswer(groupCaseAnswer(caseId, groupCase(true, true)));
+
+        progressionService.findGroupMasterCaseIdByUrn(metadata, "bulk-lead-urn");
+
+        final ArgumentCaptor<JsonEnvelope> captor = ArgumentCaptor.forClass(JsonEnvelope.class);
+        verify(requester, times(2)).requestAsAdmin(captor.capture(), any());
+        final JsonEnvelope caseExistQuery = captor.getAllValues().get(0);
+        assertThat(caseExistQuery.metadata().name(), is("progression.query.case-exist-by-caseurn"));
+        assertThat(caseExistQuery.payloadAsJsonObject().getString("caseUrn"), is("BULK-LEAD-URN"));
+        assertThat(captor.getAllValues().get(1).metadata().name(), is("progression.query.prosecutioncase"));
+    }
+
+    @Test
+    public void shouldReturnEmptyWhenUrnResolvesToGroupMemberThatIsNotMaster() {
+        final UUID caseId = randomUUID();
+        final Metadata metadata = metadataWithRandomUUIDAndName().build();
+        when(requester.requestAsAdmin(any(), any())).thenAnswer(groupCaseAnswer(caseId, groupCase(true, false)));
+
+        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, "BULK-MEMBER-URN"), is(Optional.empty()));
+    }
+
+    @Test
+    public void shouldReturnEmptyWhenUrnResolvesToNonGroupCase() {
+        final UUID caseId = randomUUID();
+        final Metadata metadata = metadataWithRandomUUIDAndName().build();
+        final JsonObject nonGroupCase = createObjectBuilder()
+                .add("prosecutionCase", createObjectBuilder().add("id", caseId.toString()).build())
+                .build();
+        when(requester.requestAsAdmin(any(), any())).thenAnswer(groupCaseAnswer(caseId, nonGroupCase));
+
+        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, "SINGLE-URN"), is(Optional.empty()));
+    }
+
+    @Test
+    public void shouldReturnEmptyWithoutQueryingCaseWhenUrnIsUnknownToProgression() {
+        final Metadata metadata = metadataWithRandomUUIDAndName().build();
+        when(requester.requestAsAdmin(any(), any())).thenAnswer(invocation -> {
+            final JsonEnvelope query = (JsonEnvelope) invocation.getArguments()[0];
+            return JsonEnvelope.envelopeFrom(query.metadata(), createObjectBuilder().build());
+        });
+
+        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, "UNKNOWN-URN"), is(Optional.empty()));
+        verify(requester, times(1)).requestAsAdmin(any(), any());
+    }
+
+    @Test
+    public void shouldReturnEmptyWhenUrnIsBlank() {
+        final Metadata metadata = metadataWithRandomUUIDAndName().build();
+
+        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, " "), is(Optional.empty()));
+        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, null), is(Optional.empty()));
+        verifyNoInteractions(requester);
+    }
+
+    @Test
+    public void shouldReturnEmptyWhenProgressionReturnsNoPayload() {
+        final Metadata metadata = metadataWithRandomUUIDAndName().build();
+        when(requester.requestAsAdmin(any(), any())).thenAnswer(invocation -> {
+            final JsonEnvelope query = (JsonEnvelope) invocation.getArguments()[0];
+            return envelopeFrom(query.metadata(), (JsonObject) null);
+        });
+
+        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, "ANY-URN"), is(Optional.empty()));
+        verify(requester, times(1)).requestAsAdmin(any(), any());
+    }
+
+    @Test
+    public void shouldReturnEmptyWhenProgressionCallFails() {
+        final Metadata metadata = metadataWithRandomUUIDAndName().build();
+        when(requester.requestAsAdmin(any(), any())).thenThrow(new RuntimeException("progression unavailable"));
+
+        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, "ANY-URN"), is(Optional.empty()));
+    }
+
+    private static JsonObject groupCase(final boolean isGroupMember, final boolean isGroupMaster) {
+        return createObjectBuilder()
+                .add("prosecutionCase", createObjectBuilder()
+                        .add("groupId", randomUUID().toString())
+                        .add("isGroupMember", isGroupMember)
+                        .add("isGroupMaster", isGroupMaster)
+                        .build())
+                .build();
+    }
+
+    private static Answer<JsonEnvelope> groupCaseAnswer(final UUID caseId, final JsonObject prosecutionCaseResponse) {
+        return invocation -> {
+            final JsonEnvelope query = (JsonEnvelope) invocation.getArguments()[0];
+            if ("progression.query.case-exist-by-caseurn".equals(query.metadata().name())) {
+                return JsonEnvelope.envelopeFrom(query.metadata(), createObjectBuilder().add("caseId", caseId.toString()).build());
+            }
+            if ("progression.query.prosecutioncase".equals(query.metadata().name())
+                    && caseId.toString().equals(query.payloadAsJsonObject().getString("caseId"))) {
+                return JsonEnvelope.envelopeFrom(query.metadata(), prosecutionCaseResponse);
+            }
+            return JsonEnvelope.envelopeFrom(query.metadata(), JsonValue.NULL);
+        };
     }
 
 }

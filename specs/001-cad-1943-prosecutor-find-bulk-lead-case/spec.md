@@ -3,7 +3,7 @@
 **Jira**: CAD-1943 (story, parent CAD-911 *Bulk Civil case – Progression*). Raised from CAD-1837 (withdrawn). Related: CAD-1052, CAD-1877 / CAD-2038 / RQA-17652 (E2E), CAD-2009 (group from moved cases).
 **Created**: 2026-12-15. **Updated**: 2026-12-16 (D1 = option D, on-demand lookup; D7 = support advocate assignment; DF1 settled).
 **Status**: Draft. D1 and D3–D6 decided. D2 no longer needed. D7 decided: (a) support advocate assignment (§7). No code has changed.
-**Branches**: `cpp-context-defence` → `team/civil-bulk` (all work for this story). No progression change. UI repos → main (no change expected).
+**Branches**: `cpp-context-defence` → `dev/CAD-1943`, cut from `team/civil-bulk` (all work for this story). No progression change. UI repos → main (no change expected).
 **Research**: [research.md](research.md). Read it first (§10: D1 options analysis; §11: advocate assignment journey). **Plan**: [plan.md](plan.md).
 
 ---
@@ -57,7 +57,7 @@ The business need (Danny, 2026-12-15) is for the prosecutor to reach **at least 
 
 ## 4. Functional requirements
 
-- **FR1** Defence adds a **prosecutor-only** URN resolver, `resolveCaseIdForProsecutor(metadata, urn)`:
+- **FR1** Defence adds a **prosecutor-only** URN resolver, `ProsecutorCaseResolver`, with two entry points (see FR2):
   1. Look up `defence_case` by URN, as today (`DefenceQueryService.getCaseId`). If found, return it. No progression call.
   2. Otherwise call `progression.query.case-exist-by-caseurn` (admin request) to get the `caseId` for the URN. If none, return not found.
   3. Fetch the case (`progression.query.prosecutioncase`, admin request) and accept it **only if** `prosecutionCase.isGroupMaster == true`. Anything else returns not found. This covers members (D5) and any non-group case that is in progression but not in defence.
@@ -67,6 +67,10 @@ The business need (Danny, 2026-12-15) is for the prosecutor to reach **at least 
   - the assigned prosecution advocate's role lookup `advocate.query.role-in-case` (FR8).
 
   `DefenceQueryService.getCaseId(urn)` and every defence-user query stay unchanged.
+
+  Every organisation group, defence lawyers included, may call these queries. So the resolver has two entry points:
+  - `resolveCaseIdForNonCpsProsecutor` for `case-for-prosecutor-assignment`: the progression fallback runs **only** when the logged-in user is in "Non CPS Prosecutors". Anyone else gets `CASE_NOT_FOUND` for a bulk case, as for an unknown case. Without this gate a defence lawyer would get `ORGANISATION_NOT_PROSECUTING_AUTHORITY` plus the prosecutor's name, revealing that the case exists (D3).
+  - `resolveCaseIdForProsecution` for the prosecutor CAAG and `role-in-case`: no group gate, because assigned advocates can be in any advocate or defence group. These callers already check prosecution access to the resolved case. In the prosecutor CAAG an unknown case, or a case whose prosecutor cannot be found, now returns 403, the same as a case the user may not see (previously a 500).
 - **FR3** After the resolver returns a `caseId`, the existing logic runs unchanged: prosecutor resolution (`getProsecutorOrProsecutionCaseAuthorityID`), reference data, and org match (`validateNonCPSUserOrg` / `validateNonCPSUser`) (D6).
 - **FR4** Nothing about a bulk case is written to the defence viewstore. No new subscription, command, event or liquibase changeset.
 - **FR5** Defence users get no new path to bulk cases (D3). Because no bulk case exists in `defence_case` or `defence_client`, every defence-user search and lookup already returns "not found". The only change needed is regression tests that prove it.
@@ -80,9 +84,9 @@ The business need (Danny, 2026-12-15) is for the prosecutor to reach **at least 
 
 ```
 UI find-non-cps-case ─▶ defence.query.case-for-prosecutor-assignment
-                          └─ resolveCaseIdForProsecutor(urn)
+                          └─ resolveCaseIdForNonCpsProsecutor(urn)
                                ├─ defence_case.urn hit ─────────────▶ caseId   (today's path, unchanged)
-                               └─ miss ─▶ progression.query.case-exist-by-caseurn ─▶ caseId?
+                               └─ miss, user in Non CPS Prosecutors ─▶ progression.query.case-exist-by-caseurn ─▶ caseId?
                                           └─▶ progression.query.prosecutioncase ─▶ isGroupMaster?
                                                  ├─ true  ─▶ caseId
                                                  └─ false ─▶ CASE_NOT_FOUND
@@ -108,7 +112,7 @@ Full analysis in research §10.
 
 ### 5.2 Why no storage
 
-- Defence keeps no copy of bulk cases. So no defence-user query (85 in `DefenceClientRepository`, plus the `defence_case` lookups) can return one. D3 is met by construction.
+- Defence keeps no copy of bulk cases. So no defence-user query (85 in `DefenceClientRepository`, plus the `defence_case` lookups) can return one. The two prosecutor queries that defence users may also call are gated (FR2), so D3 holds there too.
 - Progression is the source of truth for which case is the group master. So a lead change (`newGroupMaster`, CAD-2009) needs no defence work (former D2, FR4/FR5).
 - The prosecutor journey already depends on progression at search time (prosecutor resolution and CAAG content), so there is no new availability dependency.
 

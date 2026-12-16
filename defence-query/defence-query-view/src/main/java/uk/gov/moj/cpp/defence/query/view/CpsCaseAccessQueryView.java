@@ -147,6 +147,8 @@ public class CpsCaseAccessQueryView {
     @Inject
     private DefenceQueryService defenceQueryService;
     @Inject
+    private ProsecutorCaseResolver prosecutorCaseResolver;
+    @Inject
     private UserGroupService userGroupService;
 
     @Inject
@@ -233,7 +235,7 @@ public class CpsCaseAccessQueryView {
         final String urn = envelope.payloadAsJsonObject().getString(CASE_URN);
         final String userId = getUserId(envelope);
         final String caseUrn = urn != null && !urn.isEmpty() ? urn.toUpperCase() : urn;
-        final UUID caseId = defenceQueryService.getCaseId(caseUrn);
+        final UUID caseId = prosecutorCaseResolver.resolveCaseIdForProsecution(envelope.metadata(), caseUrn);
         final boolean activeProsecutingAssignmentsOnly = envelope.payloadAsJsonObject().getBoolean(ACTIVE_PROSECUTING_ASSIGNMENTS_ONLY, false);
         final JsonObject jsonObject = getAdvocateRole(of(caseUrn), userId, envelope.metadata(), caseId, activeProsecutingAssignmentsOnly);
 
@@ -310,7 +312,7 @@ public class CpsCaseAccessQueryView {
 
     @Handles("advocate.query.prosecutioncase-prosecutor-caag")
     public Envelope<ProsecutioncaseCaag> queryProsecutioncaseProsecutorCaag(final Envelope<SearchCaseByUrn> request) {
-        final UUID caseId = defenceQueryService.getCaseId(request.payload().getCaseUrn());
+        final UUID caseId = prosecutorCaseResolver.resolveCaseIdForProsecution(request.metadata(), request.payload().getCaseUrn());
         return envelopeFrom(request.metadata(), getProsecutionCaseCaag(request, caseId));
     }
 

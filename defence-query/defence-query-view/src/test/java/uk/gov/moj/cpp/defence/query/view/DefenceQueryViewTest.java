@@ -14,6 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static uk.gov.justice.cps.defence.ErrorCode.CASE_NOT_FOUND;
 import static uk.gov.justice.cps.defence.ErrorCode.ORGANISATION_NOT_PROSECUTING_AUTHORITY;
@@ -80,6 +82,9 @@ public class DefenceQueryViewTest {
 
     @InjectMocks
     DefenceQueryView defenceQueryView;
+
+    @Mock
+    private ProsecutorCaseResolver prosecutorCaseResolver;
 
     @Mock
     DefenceClientRepository defenceClientRepository;
@@ -155,7 +160,7 @@ public class DefenceQueryViewTest {
         when(searchCaseByUrnEnvelope.metadata()).thenReturn(metadata);
         when(usersGroupQueryService.validateNonCPSUserOrg(any(), any(), any(), any())).thenReturn(Optional.empty());
 
-        when(defenceQueryService.getCaseId(urn)).thenReturn(caseId);
+        when(prosecutorCaseResolver.resolveCaseIdForNonCpsProsecutor(any(), eq(urn))).thenReturn(caseId);
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(metadata, caseId)).thenReturn(prosecutorOrProsecutionCaseAuthorityID);
         when(referenceDataService.getProsecutor(metadata, prosecutorOrProsecutionCaseAuthorityID)).thenReturn(Optional.of(prosecutorJsonObject));
 
@@ -180,7 +185,7 @@ public class DefenceQueryViewTest {
         when(searchCaseByUrnEnvelope.metadata()).thenReturn(metadata);
         when(usersGroupQueryService.validateNonCPSUserOrg(any(), any(), any(), any())).thenReturn(Optional.of("OrgMatch"));
 
-        when(defenceQueryService.getCaseId(urn)).thenReturn(caseId);
+        when(prosecutorCaseResolver.resolveCaseIdForNonCpsProsecutor(any(), eq(urn))).thenReturn(caseId);
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(metadata, caseId)).thenReturn(prosecutorOrProsecutionCaseAuthorityID);
         when(referenceDataService.getProsecutor(metadata, prosecutorOrProsecutionCaseAuthorityID)).thenReturn(Optional.of(prosecutorJsonObject));
 
@@ -208,7 +213,7 @@ public class DefenceQueryViewTest {
         when(searchCaseByUrnEnvelope.metadata()).thenReturn(metadata);
         when(usersGroupQueryService.validateNonCPSUserOrg(any(), any(), any(), any())).thenReturn(Optional.of("OrganisationMisMatch"));
 
-        when(defenceQueryService.getCaseId(urn)).thenReturn(caseId);
+        when(prosecutorCaseResolver.resolveCaseIdForNonCpsProsecutor(any(), eq(urn))).thenReturn(caseId);
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(metadata, caseId)).thenReturn(prosecutorOrProsecutionCaseAuthorityID);
         when(referenceDataService.getProsecutor(metadata, prosecutorOrProsecutionCaseAuthorityID)).thenReturn(Optional.of(prosecutorJsonObject));
 
@@ -249,7 +254,7 @@ public class DefenceQueryViewTest {
         when(searchCaseByUrnEnvelope.metadata()).thenReturn(metadata);
         when(usersGroupQueryService.validateNonCPSUserOrg(any(), any(), any(), any())).thenReturn(Optional.empty());
 
-        when(defenceQueryService.getCaseId(urn)).thenReturn(caseId);
+        when(prosecutorCaseResolver.resolveCaseIdForNonCpsProsecutor(any(), eq(urn))).thenReturn(caseId);
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(metadata, caseId)).thenReturn(prosecutorOrProsecutionCaseAuthorityID);
         when(referenceDataService.getProsecutor(metadata, prosecutorOrProsecutionCaseAuthorityID)).thenReturn(Optional.of(prosecutorJsonObject));
 
@@ -284,7 +289,7 @@ public class DefenceQueryViewTest {
 
         when(searchCaseByUrnEnvelope.payload()).thenReturn(getSearchCaseByUrnPayload(urn));
         when(searchCaseByUrnEnvelope.metadata()).thenReturn(metadata);
-        when(defenceQueryService.getCaseId(urn)).thenReturn(caseId);
+        when(prosecutorCaseResolver.resolveCaseIdForNonCpsProsecutor(any(), eq(urn))).thenReturn(caseId);
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(metadata, caseId)).thenReturn(prosecutorOrProsecutionCaseAuthorityID);
         when(referenceDataService.getProsecutor(metadata, prosecutorOrProsecutionCaseAuthorityID)).thenReturn(Optional.of(prosecutorJsonObject));
 
@@ -337,13 +342,34 @@ public class DefenceQueryViewTest {
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(any(), any())).thenReturn(prosecutorOrProsecutionCaseAuthorityID);
         when(referenceDataService.getProsecutor(metadata, prosecutorOrProsecutionCaseAuthorityID)).thenReturn(Optional.of(prosecutorJsonObject));
 
-        when(defenceQueryService.getCaseId(any())).thenReturn(randomUUID());
+        when(prosecutorCaseResolver.resolveCaseIdForNonCpsProsecutor(any(), any())).thenReturn(randomUUID());
 
         final Envelope<CaseForProsecutorAssignment> response = defenceQueryView.findCaseForProsecutorAssignment(searchCaseByUrnEnvelope);
 
         final CaseForProsecutorAssignment caseForProsecutorAssignment = response.payload();
         assertThat(caseForProsecutorAssignment.getCaseId(), notNullValue());
         assertThat(caseForProsecutorAssignment.getCaseURN(), notNullValue());
+    }
+
+    @Test
+    public void shouldResolveUpperCasedUrnThroughProsecutorCaseResolverForBulkLeadCase() {
+        final UUID leadCaseId = randomUUID();
+        final UUID prosecutorId = randomUUID();
+        final String urn = "bulklead01";
+        when(searchCaseByUrnEnvelope.payload()).thenReturn(getSearchCaseByUrnPayload(urn));
+        final Metadata metadata = metadataBuilder().withId(randomUUID())
+                .withUserId(randomUUID().toString())
+                .withName("defence.case-for-prosecutor-assignment").build();
+        when(searchCaseByUrnEnvelope.metadata()).thenReturn(metadata);
+        when(prosecutorCaseResolver.resolveCaseIdForNonCpsProsecutor(metadata, "BULKLEAD01")).thenReturn(leadCaseId);
+        when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(metadata, leadCaseId)).thenReturn(prosecutorId);
+        when(referenceDataService.getProsecutor(metadata, prosecutorId)).thenReturn(Optional.of(getProsecutorQueryResponse(false, false)));
+        when(usersGroupQueryService.validateNonCPSUserOrg(any(), any(), any(), any())).thenReturn(Optional.of("OrganisationMatch"));
+
+        final CaseForProsecutorAssignment caseForProsecutorAssignment = defenceQueryView.findCaseForProsecutorAssignment(searchCaseByUrnEnvelope).payload();
+
+        assertThat(caseForProsecutorAssignment.getCaseId(), is(leadCaseId));
+        verifyNoInteractions(defenceQueryService);
     }
 
     @Test

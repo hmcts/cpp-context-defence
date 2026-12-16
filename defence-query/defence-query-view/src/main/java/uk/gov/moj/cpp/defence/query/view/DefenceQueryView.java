@@ -85,6 +85,9 @@ public class DefenceQueryView {
     private DefenceQueryService defenceQueryService;
 
     @Inject
+    private ProsecutorCaseResolver prosecutorCaseResolver;
+
+    @Inject
     private DefendantAllocationService pleaService;
 
     @Inject
@@ -368,7 +371,7 @@ public class DefenceQueryView {
     public Envelope<CaseForProsecutorAssignment> findCaseForProsecutorAssignment(final Envelope<SearchCaseByUrn> query) {
         final String caseUrn = query.payload().getCaseUrn()!=null &&
                 !query.payload().getCaseUrn().isEmpty()?query.payload().getCaseUrn().toUpperCase():query.payload().getCaseUrn();
-        final UUID caseId = defenceQueryService.getCaseId(caseUrn);
+        final UUID caseId = prosecutorCaseResolver.resolveCaseIdForNonCpsProsecutor(query.metadata(), caseUrn);
         if (isNull(caseId)) {
             return prepareErrorResponseForProsecutorAssignment(query, CASE_NOT_FOUND, null);
         }
