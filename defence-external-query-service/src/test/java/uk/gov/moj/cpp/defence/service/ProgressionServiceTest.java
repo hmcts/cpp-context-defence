@@ -250,14 +250,30 @@ public class ProgressionServiceTest {
     }
 
     @Test
-    public void shouldReturnCaseIdWhenUrnResolvesToGroupMasterCase() {
+    public void shouldReturnCaseIdAndFetchedProsecutionCaseWhenUrnResolvesToGroupMasterCase() {
         final UUID caseId = randomUUID();
         final Metadata metadata = metadataWithRandomUUIDAndName().build();
-        when(requester.requestAsAdmin(any(), any())).thenAnswer(groupCaseAnswer(caseId, groupCase(true, true)));
+        final JsonObject leadCase = groupCase(true, true);
+        when(requester.requestAsAdmin(any(), any())).thenAnswer(groupCaseAnswer(caseId, leadCase));
 
-        final Optional<UUID> result = progressionService.findGroupMasterCaseIdByUrn(metadata, "bulk-lead-urn");
+        final Optional<ResolvedCase> result = progressionService.findGroupMasterCaseByUrn(metadata, "bulk-lead-urn");
 
-        assertThat(result, is(Optional.of(caseId)));
+        assertThat(result.map(ResolvedCase::getCaseId), is(Optional.of(caseId)));
+        // the fetched response is handed back so callers do not ask progression for it again
+        assertThat(result.flatMap(ResolvedCase::getProsecutionCaseResponse), is(Optional.of(leadCase)));
+    }
+
+    @Test
+    public void shouldReadProsecutorIdFromProsecutionCaseResponseAlreadyHeldWithoutCallingProgression() {
+        final UUID prosecutorId = randomUUID();
+        final JsonObject response = createObjectBuilder()
+                .add("prosecutionCase", createObjectBuilder()
+                        .add("prosecutor", createObjectBuilder().add("prosecutorId", prosecutorId.toString())))
+                .build();
+
+        assertThat(progressionService.getProsecutorOrProsecutionCaseAuthorityID(response), is(prosecutorId));
+        assertThat(progressionService.getProsecutorOrProsecutionCaseAuthorityID((JsonObject) null), is(nullValue()));
+        verifyNoInteractions(requester);
     }
 
     @Test
@@ -266,7 +282,7 @@ public class ProgressionServiceTest {
         final Metadata metadata = metadataWithRandomUUIDAndName().build();
         when(requester.requestAsAdmin(any(), any())).thenAnswer(groupCaseAnswer(caseId, groupCase(true, true)));
 
-        progressionService.findGroupMasterCaseIdByUrn(metadata, "bulk-lead-urn");
+        progressionService.findGroupMasterCaseByUrn(metadata, "bulk-lead-urn");
 
         final ArgumentCaptor<JsonEnvelope> captor = ArgumentCaptor.forClass(JsonEnvelope.class);
         verify(requester, times(2)).requestAsAdmin(captor.capture(), any());
@@ -282,7 +298,7 @@ public class ProgressionServiceTest {
         final Metadata metadata = metadataWithRandomUUIDAndName().build();
         when(requester.requestAsAdmin(any(), any())).thenAnswer(groupCaseAnswer(caseId, groupCase(true, false)));
 
-        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, "BULK-MEMBER-URN"), is(Optional.empty()));
+        assertThat(progressionService.findGroupMasterCaseByUrn(metadata, "BULK-MEMBER-URN"), is(Optional.empty()));
     }
 
     @Test
@@ -294,7 +310,7 @@ public class ProgressionServiceTest {
                 .build();
         when(requester.requestAsAdmin(any(), any())).thenAnswer(groupCaseAnswer(caseId, nonGroupCase));
 
-        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, "SINGLE-URN"), is(Optional.empty()));
+        assertThat(progressionService.findGroupMasterCaseByUrn(metadata, "SINGLE-URN"), is(Optional.empty()));
     }
 
     @Test
@@ -305,7 +321,7 @@ public class ProgressionServiceTest {
             return JsonEnvelope.envelopeFrom(query.metadata(), createObjectBuilder().build());
         });
 
-        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, "UNKNOWN-URN"), is(Optional.empty()));
+        assertThat(progressionService.findGroupMasterCaseByUrn(metadata, "UNKNOWN-URN"), is(Optional.empty()));
         verify(requester, times(1)).requestAsAdmin(any(), any());
     }
 
@@ -313,8 +329,8 @@ public class ProgressionServiceTest {
     public void shouldReturnEmptyWhenUrnIsBlank() {
         final Metadata metadata = metadataWithRandomUUIDAndName().build();
 
-        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, " "), is(Optional.empty()));
-        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, null), is(Optional.empty()));
+        assertThat(progressionService.findGroupMasterCaseByUrn(metadata, " "), is(Optional.empty()));
+        assertThat(progressionService.findGroupMasterCaseByUrn(metadata, null), is(Optional.empty()));
         verifyNoInteractions(requester);
     }
 
@@ -326,7 +342,7 @@ public class ProgressionServiceTest {
             return envelopeFrom(query.metadata(), (JsonObject) null);
         });
 
-        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, "ANY-URN"), is(Optional.empty()));
+        assertThat(progressionService.findGroupMasterCaseByUrn(metadata, "ANY-URN"), is(Optional.empty()));
         verify(requester, times(1)).requestAsAdmin(any(), any());
     }
 
@@ -335,7 +351,7 @@ public class ProgressionServiceTest {
         final Metadata metadata = metadataWithRandomUUIDAndName().build();
         when(requester.requestAsAdmin(any(), any())).thenThrow(new RuntimeException("progression unavailable"));
 
-        assertThat(progressionService.findGroupMasterCaseIdByUrn(metadata, "ANY-URN"), is(Optional.empty()));
+        assertThat(progressionService.findGroupMasterCaseByUrn(metadata, "ANY-URN"), is(Optional.empty()));
     }
 
     private static JsonObject groupCase(final boolean isGroupMember, final boolean isGroupMaster) {

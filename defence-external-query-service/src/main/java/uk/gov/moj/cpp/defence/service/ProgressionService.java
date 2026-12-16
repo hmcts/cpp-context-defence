@@ -70,8 +70,14 @@ public class ProgressionService {
     }
 
     public UUID getProsecutorOrProsecutionCaseAuthorityID(final Metadata metadata, final UUID caseId) {
-        final JsonObject response = getProsecutionCaseDetails(metadata, caseId);
+        return getProsecutorOrProsecutionCaseAuthorityID(getProsecutionCaseDetails(metadata, caseId));
+    }
 
+    /**
+     * Reads the prosecutor id from a {@code progression.query.prosecutioncase} response that the
+     * caller already holds, without asking progression again.
+     */
+    public UUID getProsecutorOrProsecutionCaseAuthorityID(final JsonObject response) {
         if (nonNull(response)) {
             if (hasProsecutorIdFound(response)) {
                 return getProsecutorId(response);
@@ -147,17 +153,24 @@ public class ProgressionService {
      * source of truth. Defence holds no projection of bulk group cases, so prosecutor-side lookups
      * fall back to this when the URN is not in the defence viewstore (CAD-1943).
      *
-     * @return the case id only when progression knows the URN and the case is the group master;
+     * @return the case id, with the prosecution case response already fetched, only when progression
+     * knows the URN and the case is the group master;
      * empty for an unknown URN, a group member that is not the master, a non-group case, or any
      * failure calling progression.
      */
-    public Optional<UUID> findGroupMasterCaseIdByUrn(final Metadata metadata, final String urn) {
+    public Optional<ResolvedCase> findGroupMasterCaseByUrn(final Metadata metadata, final String urn) {
         if (isBlank(urn)) {
             return Optional.empty();
         }
         try {
-            return findCaseIdByUrn(metadata, urn.toUpperCase())
-                    .filter(caseId -> isGroupMaster(getProsecutionCaseDetails(metadata, caseId)));
+            final Optional<UUID> caseId = findCaseIdByUrn(metadata, urn.toUpperCase());
+            if (caseId.isEmpty()) {
+                return Optional.empty();
+            }
+            final JsonObject prosecutionCaseResponse = getProsecutionCaseDetails(metadata, caseId.get());
+            return isGroupMaster(prosecutionCaseResponse)
+                    ? Optional.of(ResolvedCase.fromProgression(caseId.get(), prosecutionCaseResponse))
+                    : Optional.empty();
         } catch (final RuntimeException e) {
             LOGGER.warn("Unable to resolve group master case from progression for urn {}: {}", urn, e.getClass().getSimpleName());
             return Optional.empty();

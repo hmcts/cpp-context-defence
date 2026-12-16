@@ -19,6 +19,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 import static org.skyscreamer.jsonassert.JSONAssert.assertEquals;
 import static uk.gov.justice.services.messaging.Envelope.metadataBuilder;
@@ -468,6 +469,49 @@ public class CpsCaseAccessQueryViewTest {
         assertThat(response.payload(), is(notNullValue()));
         verify(progressionService).getProsecutionCaseDetailsForCaag(any(), eq(caseId));
         verifyNoInteractions(prosecutorCaseResolver, defenceQueryService);
+    }
+
+    @Test
+    public void shouldReuseProsecutionCasePassedByApiWhenEnrichingProsecutorCaag() throws IOException {
+        final UUID defendantId = randomUUID();
+        final JsonObject caagPayload = getProsecutionCaseCaagQueryResponsePayload(defendantId, randomUUID());
+        final UUID caseId = UUID.fromString(caagPayload.getString("caseId"));
+        final JsonObject fixture = getProsecutionCaseQueryResponsePayload(defendantId);
+        final JsonObject prosecutionCaseResponse = createObjectBuilder()
+                .add("prosecutionCase", createObjectBuilder(fixture.getJsonObject("prosecutionCase")).add("id", caseId.toString()))
+                .build();
+        givenProsecutorCaagRequestFor(caseId);
+        when(progressionService.getProsecutionCaseDetailsForCaag(any(), eq(caseId))).thenReturn(caagPayload);
+
+        final Envelope<ProsecutioncaseCaag> response = advocateAccessQueryView.queryProsecutioncaseProsecutorCaag(searchCaseByUrnEnvelope, prosecutionCaseResponse);
+
+        assertThat(response.payload(), is(notNullValue()));
+        verify(progressionService, never()).getProsecutionCaseDetails(any(), any());
+    }
+
+    @Test
+    public void shouldFetchProsecutionCaseWhenThePassedOneIsForAnotherCase() throws IOException {
+        final UUID defendantId = randomUUID();
+        final JsonObject caagPayload = getProsecutionCaseCaagQueryResponsePayload(defendantId, randomUUID());
+        final UUID caseId = UUID.fromString(caagPayload.getString("caseId"));
+        final JsonObject otherCaseResponse = getProsecutionCaseQueryResponsePayload(defendantId);
+        givenProsecutorCaagRequestFor(caseId);
+        when(progressionService.getProsecutionCaseDetailsForCaag(any(), eq(caseId))).thenReturn(caagPayload);
+        when(progressionService.getProsecutionCaseDetails(any(), eq(caseId))).thenReturn(getProsecutionCaseQueryResponsePayload(defendantId));
+
+        final Envelope<ProsecutioncaseCaag> response = advocateAccessQueryView.queryProsecutioncaseProsecutorCaag(searchCaseByUrnEnvelope, otherCaseResponse);
+
+        assertThat(response.payload(), is(notNullValue()));
+        verify(progressionService).getProsecutionCaseDetails(any(), eq(caseId));
+    }
+
+    private void givenProsecutorCaagRequestFor(final UUID caseId) {
+        when(searchCaseByUrnEnvelope.payload()).thenReturn(SearchCaseByUrn.searchCaseByUrn().withCaseUrn("BULKLEAD01").withCaseId(caseId).build());
+        when(searchCaseByUrnEnvelope.metadata()).thenReturn(metadataBuilder()
+                .withId(randomUUID())
+                .withUserId(randomUUID().toString())
+                .withName("advocate.query.prosecutioncase-prosecutor-caag")
+                .createdAt(now()).build());
     }
 
     private JsonObject getProsecutionCaseCaagQueryResponsePayload(final UUID authorisedDefendantId, final UUID masterDefendantId) throws IOException {

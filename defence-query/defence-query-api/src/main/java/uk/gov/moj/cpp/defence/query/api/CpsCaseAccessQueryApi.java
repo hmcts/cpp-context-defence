@@ -58,6 +58,7 @@ import uk.gov.moj.cpp.defence.query.view.CpsCaseAccessQueryView;
 import uk.gov.moj.cpp.defence.query.view.ProsecutorCaseResolver;
 import uk.gov.moj.cpp.defence.refdata.ProsecutorDetails;
 import uk.gov.moj.cpp.defence.service.ProgressionService;
+import uk.gov.moj.cpp.defence.service.ResolvedCase;
 import uk.gov.moj.cpp.defence.service.ReferenceDataService;
 import uk.gov.moj.cpp.defence.service.UsersGroupQueryService;
 
@@ -192,12 +193,16 @@ public class CpsCaseAccessQueryApi {
     public Envelope<ProsecutioncaseCaag> queryProsecutioncaseProsecutorCaag(final Envelope<SearchCaseByUrn> request) {
 
         final UUID userId = request.metadata().userId().isPresent() ? fromString(request.metadata().userId().get()) : null;
-        final UUID caseId = prosecutorCaseResolver.resolveCaseIdForProsecution(request.metadata(), request.payload().getCaseUrn());
+        final Optional<ResolvedCase> resolvedCase = prosecutorCaseResolver.resolveCaseForProsecution(request.metadata(), request.payload().getCaseUrn());
         // an unknown case gets the same answer as a case the user may not see (CAD-1943)
-        if (isNull(caseId)) {
+        if (resolvedCase.isEmpty()) {
             throw new ForbiddenRequestException(USER_HAS_NO_PERMISSION_FOR_PROSECUTOR_VIEW);
         }
-        final UUID prosecutorId = progressionService.getProsecutorOrProsecutionCaseAuthorityID(request.metadata(), caseId);
+        final UUID caseId = resolvedCase.get().getCaseId();
+        // fetch the prosecution case at most once per request: reuse it for the prosecutor id and the view
+        final JsonObject prosecutionCaseResponse = resolvedCase.get().getProsecutionCaseResponse()
+                .orElseGet(() -> progressionService.getProsecutionCaseDetails(request.metadata(), caseId));
+        final UUID prosecutorId = progressionService.getProsecutorOrProsecutionCaseAuthorityID(prosecutionCaseResponse);
         final Optional<JsonObject> prosecutorJsonObjectOptional = nonNull(prosecutorId) ? referenceDataService.getProsecutor(request.metadata(), prosecutorId) : Optional.empty();
         if (prosecutorJsonObjectOptional.isEmpty()) {
             throw new ForbiddenRequestException(USER_HAS_NO_PERMISSION_FOR_PROSECUTOR_VIEW);
@@ -209,7 +214,7 @@ public class CpsCaseAccessQueryApi {
         if (isNotInAdvocateRoleByCaseId(resolvedRequest) && !isNonCpsProsecutor) {
             throw new ForbiddenRequestException(USER_HAS_NO_PERMISSION_FOR_PROSECUTOR_VIEW);
         }
-        final Envelope<ProsecutioncaseCaag> responseEnvelop = cpsCaseAccessQueryView.queryProsecutioncaseProsecutorCaag(resolvedRequest);
+        final Envelope<ProsecutioncaseCaag> responseEnvelop = cpsCaseAccessQueryView.queryProsecutioncaseProsecutorCaag(resolvedRequest, prosecutionCaseResponse);
         final ProsecutioncaseCaag prosecutioncaseCaag = removeUnAuthorisedDataForProsecutor(responseEnvelop);
         return envelopeFrom(
                 responseEnvelop.metadata(),

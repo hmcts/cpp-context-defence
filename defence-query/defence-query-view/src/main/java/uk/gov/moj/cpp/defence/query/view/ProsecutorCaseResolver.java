@@ -7,8 +7,10 @@ import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import uk.gov.justice.services.messaging.Metadata;
 import uk.gov.moj.cpp.defence.service.ProgressionService;
+import uk.gov.moj.cpp.defence.service.ResolvedCase;
 import uk.gov.moj.cpp.defence.service.UsersGroupQueryService;
 
+import java.util.Optional;
 import java.util.UUID;
 
 import javax.inject.Inject;
@@ -48,20 +50,20 @@ public class ProsecutorCaseResolver {
      * progression fallback is used only when the logged-in user is in the "Non CPS Prosecutors"
      * group, so no other user can learn that a bulk case exists.
      *
-     * @return the case id, or {@code null} when the case is not found for this user.
+     * @return the resolved case, or empty when the case is not found for this user.
      */
-    public UUID resolveCaseIdForNonCpsProsecutor(final Metadata metadata, final String urn) {
+    public Optional<ResolvedCase> resolveCaseForNonCpsProsecutor(final Metadata metadata, final String urn) {
         if (isBlank(urn)) {
-            return null;
+            return Optional.empty();
         }
         final UUID caseId = defenceQueryService.getCaseId(urn);
         if (nonNull(caseId)) {
-            return caseId;
+            return Optional.of(ResolvedCase.fromDefence(caseId));
         }
         if (!isNonCpsProsecutor(metadata)) {
-            return null;
+            return Optional.empty();
         }
-        return findGroupMasterCaseId(metadata, urn);
+        return findGroupMasterCase(metadata, urn);
     }
 
     /**
@@ -69,26 +71,34 @@ public class ProsecutorCaseResolver {
      * prosecutor case at a glance and the advocate's role in a case. A user without prosecution
      * access to the bulk lead gets the same outcome as for a case that does not exist.
      *
-     * @return the case id, or {@code null} when the URN is neither in the defence viewstore nor
-     * the lead case of a bulk group in progression.
+     * @return the resolved case, or empty when the URN is neither in the defence viewstore nor the
+     * lead case of a bulk group in progression.
      */
-    public UUID resolveCaseIdForProsecution(final Metadata metadata, final String urn) {
+    public Optional<ResolvedCase> resolveCaseForProsecution(final Metadata metadata, final String urn) {
         if (isBlank(urn)) {
-            return null;
+            return Optional.empty();
         }
         final UUID caseId = defenceQueryService.getCaseId(urn);
         if (nonNull(caseId)) {
-            return caseId;
+            return Optional.of(ResolvedCase.fromDefence(caseId));
         }
-        return findGroupMasterCaseId(metadata, urn);
+        return findGroupMasterCase(metadata, urn);
     }
 
-    private UUID findGroupMasterCaseId(final Metadata metadata, final String urn) {
-        final UUID groupMasterCaseId = progressionService.findGroupMasterCaseIdByUrn(metadata, urn).orElse(null);
-        if (nonNull(groupMasterCaseId)) {
-            LOGGER.debug("Resolved urn {} to bulk group master case {} via progression", urn, groupMasterCaseId);
-        }
-        return groupMasterCaseId;
+    /**
+     * As {@link #resolveCaseForProsecution(Metadata, String)}, for callers that need only the id.
+     *
+     * @return the case id, or {@code null} when not found.
+     */
+    public UUID resolveCaseIdForProsecution(final Metadata metadata, final String urn) {
+        return resolveCaseForProsecution(metadata, urn).map(ResolvedCase::getCaseId).orElse(null);
+    }
+
+    private Optional<ResolvedCase> findGroupMasterCase(final Metadata metadata, final String urn) {
+        final Optional<ResolvedCase> groupMasterCase = progressionService.findGroupMasterCaseByUrn(metadata, urn);
+        groupMasterCase.ifPresent(resolvedCase ->
+                LOGGER.debug("Resolved urn {} to bulk group master case {} via progression", urn, resolvedCase.getCaseId()));
+        return groupMasterCase;
     }
 
     private boolean isNonCpsProsecutor(final Metadata metadata) {

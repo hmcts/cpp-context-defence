@@ -293,7 +293,7 @@ public class CpsCaseAccessQueryView {
         final UUID caseId = defenceQueryService.getCaseId(request.payload().getCaseUrn());
         final String userId = request.metadata().userId().orElse(null);
         final JsonObject roleInCaseJsonObject = getAdvocateRole(empty(), userId, request.metadata(), caseId, false);
-        final ProsecutioncaseCaag prosecutioncaseCaag = getProsecutionCaseCaag(request, caseId);
+        final ProsecutioncaseCaag prosecutioncaseCaag = getProsecutionCaseCaag(request, caseId, null);
         final SearchCaseByUrn searchCaseByUrn = updateSearchCaseByUrnWithAuthorizedDefendantIds(request, roleInCaseJsonObject, prosecutioncaseCaag.getDefendants());
         final ProsecutioncaseCaag prosecutionCaseDefenceCaag = filterProsecutionCaseForDefenceView(prosecutioncaseCaag, searchCaseByUrn.getAuthorisedDefendantIds(), asList(DEFENCE));
         return envelopeFrom(request.metadata(), prosecutionCaseDefenceCaag);
@@ -312,11 +312,19 @@ public class CpsCaseAccessQueryView {
 
     @Handles("advocate.query.prosecutioncase-prosecutor-caag")
     public Envelope<ProsecutioncaseCaag> queryProsecutioncaseProsecutorCaag(final Envelope<SearchCaseByUrn> request) {
+        return queryProsecutioncaseProsecutorCaag(request, null);
+    }
+
+    /**
+     * As the handler above, reusing the {@code progression.query.prosecutioncase} response the API
+     * has already fetched for this case (may be {@code null}: it is then fetched here).
+     */
+    public Envelope<ProsecutioncaseCaag> queryProsecutioncaseProsecutorCaag(final Envelope<SearchCaseByUrn> request, final JsonObject prosecutionCaseResponse) {
         // the API passes the case id it has already resolved; resolve the URN only when it is absent
         final UUID caseId = nonNull(request.payload().getCaseId())
                 ? request.payload().getCaseId()
                 : prosecutorCaseResolver.resolveCaseIdForProsecution(request.metadata(), request.payload().getCaseUrn());
-        return envelopeFrom(request.metadata(), getProsecutionCaseCaag(request, caseId));
+        return envelopeFrom(request.metadata(), getProsecutionCaseCaag(request, caseId, prosecutionCaseResponse));
     }
 
     @Handles("advocate.query.prosecutioncase-prosecutor")
@@ -347,11 +355,11 @@ public class CpsCaseAccessQueryView {
         return envelopeFrom(envelope.metadata(), getExpiredOrganisationAssignmentsView(expiredProsecutorAssignmentList));
     }
 
-    private ProsecutioncaseCaag getProsecutionCaseCaag(final Envelope<SearchCaseByUrn> request, final UUID caseId) {
+    private ProsecutioncaseCaag getProsecutionCaseCaag(final Envelope<SearchCaseByUrn> request, final UUID caseId, final JsonObject knownProsecutionCaseResponse) {
         final JsonObject prosecutionCaseJson = progressionService.getProsecutionCaseDetailsForCaag(request.metadata(), caseId);
         final ProsecutioncaseCaag prosecutioncaseCaag = removeMigrationSourceSystem(prosecutionCaseJson);
 
-        return enrichProsecutionCaseCaag(request.metadata(), prosecutioncaseCaag);
+        return enrichProsecutionCaseCaag(request.metadata(), prosecutioncaseCaag, knownProsecutionCaseResponse);
     }
 
     private ProsecutioncaseCaag removeMigrationSourceSystem(final JsonObject prosecutionCaseJson) {
@@ -370,13 +378,22 @@ public class CpsCaseAccessQueryView {
         return OBJECT_MAPPER.readValue(prosecutionCaseJson.toString(), Prosecutioncase.class);
     }
 
-    private ProsecutioncaseCaag enrichProsecutionCaseCaag(final Metadata metadata, final ProsecutioncaseCaag prosecutioncaseCaag) {
-        final JsonObject prosecutionCaseJson = progressionService.getProsecutionCaseDetails(metadata, fromString(prosecutioncaseCaag.getCaseId()));
+    private ProsecutioncaseCaag enrichProsecutionCaseCaag(final Metadata metadata, final ProsecutioncaseCaag prosecutioncaseCaag, final JsonObject knownProsecutionCaseResponse) {
+        final JsonObject prosecutionCaseJson = isResponseForCase(knownProsecutionCaseResponse, prosecutioncaseCaag.getCaseId())
+                ? knownProsecutionCaseResponse
+                : progressionService.getProsecutionCaseDetails(metadata, fromString(prosecutioncaseCaag.getCaseId()));
         final ProsecutionCase prosecutionCase = jsonObjectToObjectConverter.convert(prosecutionCaseJson.getJsonObject(PROSECUTION_CASE), ProsecutionCase.class);
         return ProsecutioncaseCaag.prosecutioncaseCaag()
                 .withValuesFrom(prosecutioncaseCaag)
                 .withDefendants(getEnrichedDefendants(prosecutioncaseCaag.getDefendants(), prosecutionCase.getDefendants()))
                 .build();
+    }
+
+    private static boolean isResponseForCase(final JsonObject prosecutionCaseResponse, final String caseId) {
+        return nonNull(prosecutionCaseResponse)
+                && prosecutionCaseResponse.containsKey(PROSECUTION_CASE)
+                && nonNull(caseId)
+                && caseId.equals(prosecutionCaseResponse.getJsonObject(PROSECUTION_CASE).getString("id", null));
     }
 
     public List<Defendants> getEnrichedDefendants(final List<Defendants> caagDefendants, final List<Defendant> caseDefendants) {
