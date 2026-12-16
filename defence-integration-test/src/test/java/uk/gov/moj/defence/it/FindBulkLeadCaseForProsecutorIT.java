@@ -5,6 +5,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.jayway.jsonpath.matchers.JsonPathMatchers.isJson;
 import static com.jayway.jsonpath.matchers.JsonPathMatchers.withJsonPath;
 import static java.lang.String.format;
 import static java.util.UUID.randomUUID;
@@ -110,22 +111,22 @@ public class FindBulkLeadCaseForProsecutorIT {
 
     @Test
     public void shouldFindBulkLeadCaseWhenUrnEnteredInLowerCase() {
-        queryDefenceCase(format("/case/%s", leadUrn.toLowerCase()), prosecutorUserId, List.of(
-                withJsonPath("$.caseId", is(leadCaseId.toString()))));
+        assertThat(queryDefenceCase(format("/case/%s", leadUrn.toLowerCase()), prosecutorUserId, List.of(
+                withJsonPath("$.caseId", is(leadCaseId.toString())))), isJson(withJsonPath("$.caseId", is(leadCaseId.toString()))));
     }
 
     @Test
     public void shouldReturnOrganisationNotProsecutingAuthorityForProsecutorOfAnotherOrganisation() {
         stubAccessControlForLoggedInUser(true, prosecutorUserId, "OTHERLA", NON_CPS_PROSECUTORS);
 
-        queryDefenceCase(format("/case/%s", leadUrn), prosecutorUserId, List.of(
-                withJsonPath("$.error.errorCode", is("ORGANISATION_NOT_PROSECUTING_AUTHORITY"))));
+        assertThat(queryDefenceCase(format("/case/%s", leadUrn), prosecutorUserId, List.of(
+                withJsonPath("$.error.errorCode", is("ORGANISATION_NOT_PROSECUTING_AUTHORITY")))), isJson(withJsonPath("$.error.errorCode", is("ORGANISATION_NOT_PROSECUTING_AUTHORITY"))));
     }
 
     @Test
     public void shouldReturnCaseNotFoundForBulkMemberCaseUrn() throws SQLException {
-        queryDefenceCase(format("/case/%s", memberUrn), prosecutorUserId, List.of(
-                withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND"))));
+        assertThat(queryDefenceCase(format("/case/%s", memberUrn), prosecutorUserId, List.of(
+                withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND")))), isJson(withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND"))));
 
         assertNothingStoredInDefenceForCase(memberCaseId);
     }
@@ -137,8 +138,8 @@ public class FindBulkLeadCaseForProsecutorIT {
                 .withQueryParam("caseUrn", equalTo(unknownUrn))
                 .willReturn(jsonResponse(CASE_EXISTS_BY_URN_MEDIA_TYPE, createObjectBuilder().build())));
 
-        queryDefenceCase(format("/case/%s", unknownUrn), prosecutorUserId, List.of(
-                withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND"))));
+        assertThat(queryDefenceCase(format("/case/%s", unknownUrn), prosecutorUserId, List.of(
+                withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND")))), isJson(withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND"))));
     }
 
     @Test
@@ -150,10 +151,10 @@ public class FindBulkLeadCaseForProsecutorIT {
         stubProgressionProsecutionCase(newLeadCaseId, true);
         stubProgressionProsecutionCase(leadCaseId, false);
 
-        queryDefenceCase(format("/case/%s", newLeadUrn), prosecutorUserId, List.of(
-                withJsonPath("$.caseId", is(newLeadCaseId.toString()))));
-        queryDefenceCase(format("/case/%s", leadUrn), prosecutorUserId, List.of(
-                withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND"))));
+        assertThat(queryDefenceCase(format("/case/%s", newLeadUrn), prosecutorUserId, List.of(
+                withJsonPath("$.caseId", is(newLeadCaseId.toString())))), isJson(withJsonPath("$.caseId", is(newLeadCaseId.toString()))));
+        assertThat(queryDefenceCase(format("/case/%s", leadUrn), prosecutorUserId, List.of(
+                withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND")))), isJson(withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND"))));
     }
 
     @Test
@@ -161,8 +162,8 @@ public class FindBulkLeadCaseForProsecutorIT {
         stubAssignmentParticipants();
 
         // prosecutor finds the lead on "Assign a case" and assigns an advocate to it
-        queryDefenceCase(format("/case/%s", leadUrn), prosecutorUserId, List.of(
-                withJsonPath("$.caseId", is(leadCaseId.toString()))));
+        assertThat(queryDefenceCase(format("/case/%s", leadUrn), prosecutorUserId, List.of(
+                withJsonPath("$.caseId", is(leadCaseId.toString())))), isJson(withJsonPath("$.caseId", is(leadCaseId.toString()))));
         assignCaseToAdvocate(createObjectBuilder()
                 .add("assigneeEmailId", ADVOCATE_EMAIL)
                 .add("assignorId", prosecutorUserId.toString())
@@ -200,8 +201,8 @@ public class FindBulkLeadCaseForProsecutorIT {
 
         // D3: a defence user must not learn that the bulk lead exists or who prosecutes it
         for (final String urn : List.of(unknownUrn, leadUrn)) {
-            queryDefenceCase(format("/case/%s", urn), defenceUserId, List.of(
-                    withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND"))));
+            assertThat(queryDefenceCase(format("/case/%s", urn), defenceUserId, List.of(
+                    withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND")))), isJson(withJsonPath("$.error.errorCode", is("CASE_NOT_FOUND"))));
             pollForStatus(format("/case/%s", urn), ROLE_IN_CASE_MEDIA_TYPE, defenceUserId, NOT_FOUND);
             pollForStatus(format("/case/%s", urn), PROSECUTOR_CAAG_MEDIA_TYPE, defenceUserId, FORBIDDEN);
         }
