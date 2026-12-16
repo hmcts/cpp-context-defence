@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -71,6 +72,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 import static uk.gov.justice.services.messaging.JsonEnvelope.envelopeFrom;
 import static uk.gov.justice.services.messaging.JsonEnvelope.metadataBuilder;
@@ -718,7 +722,7 @@ public class CpsCaseAccessQueryApiTest {
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(any(), any())).thenReturn(prosecutingAuthorityId);
         when(referenceDataService.getProsecutor(any(), any())).thenReturn(Optional.of(createObjectBuilder().add("cpsFlag", true).add("policeFlag", true).add("shortName", "DVLA").build()));
         when(usersGroupQueryService.validateNonCPSUser(any(),any(),any(),any())).thenReturn(true);
-        when(cpsCaseAccessQueryView.findAdvocatesRoleInCase(any())).thenReturn(getProsecutionCaseDefenceCaagJsonMock(true));
+        when(cpsCaseAccessQueryView.findAdvocatesRoleInCaseByCaseId(any())).thenReturn(getProsecutionCaseDefenceCaagJsonMock(true));
         when(cpsCaseAccessQueryView.queryProsecutioncaseProsecutorCaag(any())).thenReturn(responseEnvelopForCaagQuery);
 
 
@@ -746,7 +750,7 @@ public class CpsCaseAccessQueryApiTest {
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(any(), any())).thenReturn(prosecutingAuthorityId);
         when(referenceDataService.getProsecutor(any(), any())).thenReturn(Optional.of(createObjectBuilder().add("cpsFlag", true).add("policeFlag", true).add("shortName", "DVLA").build()));
         when(usersGroupQueryService.validateNonCPSUser(any(),any(),any(),any())).thenReturn(true);
-        when(cpsCaseAccessQueryView.findAdvocatesRoleInCase(any())).thenReturn(getProsecutionCaseDefenceCaagJsonMock(false));
+        when(cpsCaseAccessQueryView.findAdvocatesRoleInCaseByCaseId(any())).thenReturn(getProsecutionCaseDefenceCaagJsonMock(false));
         when(cpsCaseAccessQueryView.queryProsecutioncaseProsecutorCaag(any())).thenReturn(responseEnvelopForCaagQuery);
 
 
@@ -768,11 +772,36 @@ public class CpsCaseAccessQueryApiTest {
         when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(any(), any())).thenReturn(prosecutingAuthorityId);
         when(referenceDataService.getProsecutor(any(), any())).thenReturn(Optional.of(createObjectBuilder().add("cpsFlag", true).add("policeFlag", true).add("shortName", "DVLA").build()));
         when(usersGroupQueryService.validateNonCPSUser(any(),any(),any(),any())).thenReturn(false);
-        when(cpsCaseAccessQueryView.findAdvocatesRoleInCase(any())).thenReturn(getProsecutionCaseDefenceCaagJsonMock(true));
+        when(cpsCaseAccessQueryView.findAdvocatesRoleInCaseByCaseId(any())).thenReturn(getProsecutionCaseDefenceCaagJsonMock(true));
 
         assertThrows(ForbiddenRequestException.class, ()-> cpsCaseAccessQueryApi.queryProsecutioncaseProsecutorCaag(requestEnvelopeForApiView));
     }
 
+
+    @Test
+    public void shouldResolveUrnOnceAndPassCaseIdToRoleCheckAndViewForProsecutorCaag() throws IOException {
+        final UUID caseId = randomUUID();
+        final ProsecutioncaseCaag prosecutioncaseCaag = jsonObjectToObjectConverter.convert(getProsecutionCaseCaagQueryResponsePayload(randomUUID()), ProsecutioncaseCaag.class);
+
+        when(prosecutorCaseResolver.resolveCaseIdForProsecution(any(), any())).thenReturn(caseId);
+        when(progressionService.getProsecutorOrProsecutionCaseAuthorityID(any(), any())).thenReturn(randomUUID());
+        when(referenceDataService.getProsecutor(any(), any())).thenReturn(Optional.of(createObjectBuilder().add("cpsFlag", false).add("policeFlag", false).add("shortName", "DVLA").build()));
+        when(usersGroupQueryService.validateNonCPSUser(any(), any(), any(), any())).thenReturn(true);
+        when(cpsCaseAccessQueryView.findAdvocatesRoleInCaseByCaseId(any())).thenReturn(getProsecutionCaseDefenceCaagJsonMock(false));
+        when(cpsCaseAccessQueryView.queryProsecutioncaseProsecutorCaag(any())).thenReturn(Envelope.envelopeFrom(stubbedMetadataBuilder(randomUUID()), prosecutioncaseCaag));
+
+        cpsCaseAccessQueryApi.queryProsecutioncaseProsecutorCaag(requestEnvelopeForApiView);
+
+        verify(prosecutorCaseResolver, times(1)).resolveCaseIdForProsecution(any(), any());
+        final ArgumentCaptor<JsonEnvelope> roleCheckCaptor = ArgumentCaptor.forClass(JsonEnvelope.class);
+        verify(cpsCaseAccessQueryView).findAdvocatesRoleInCaseByCaseId(roleCheckCaptor.capture());
+        assertThat(roleCheckCaptor.getValue().payloadAsJsonObject().getString("caseId"), is(caseId.toString()));
+        verify(cpsCaseAccessQueryView, never()).findAdvocatesRoleInCase(any());
+        final ArgumentCaptor<Envelope<SearchCaseByUrn>> viewCaptor = ArgumentCaptor.forClass(Envelope.class);
+        verify(cpsCaseAccessQueryView).queryProsecutioncaseProsecutorCaag(viewCaptor.capture());
+        assertThat(viewCaptor.getValue().payload().getCaseId(), is(caseId));
+        assertThat(viewCaptor.getValue().payload().getCaseUrn(), is(requestEnvelopeForApiView.payload().getCaseUrn()));
+    }
 
     @Test
     public void shouldForbidProsecutorCaagWhenUrnResolvesToNoCase() {

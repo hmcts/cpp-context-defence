@@ -312,7 +312,10 @@ public class CpsCaseAccessQueryView {
 
     @Handles("advocate.query.prosecutioncase-prosecutor-caag")
     public Envelope<ProsecutioncaseCaag> queryProsecutioncaseProsecutorCaag(final Envelope<SearchCaseByUrn> request) {
-        final UUID caseId = prosecutorCaseResolver.resolveCaseIdForProsecution(request.metadata(), request.payload().getCaseUrn());
+        // the API passes the case id it has already resolved; resolve the URN only when it is absent
+        final UUID caseId = nonNull(request.payload().getCaseId())
+                ? request.payload().getCaseId()
+                : prosecutorCaseResolver.resolveCaseIdForProsecution(request.metadata(), request.payload().getCaseUrn());
         return envelopeFrom(request.metadata(), getProsecutionCaseCaag(request, caseId));
     }
 

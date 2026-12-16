@@ -203,10 +203,13 @@ public class CpsCaseAccessQueryApi {
             throw new ForbiddenRequestException(USER_HAS_NO_PERMISSION_FOR_PROSECUTOR_VIEW);
         }
         final Boolean isNonCpsProsecutor = usersGroupQueryService.validateNonCPSUser(request.metadata(), userId, NON_CPS_PROSECUTORS, prosecutorJsonObjectOptional.get().getString(SHORT_NAME));
-        if (isNotInAdvocateRole(request) && !isNonCpsProsecutor) {
+        // pass the resolved case id on, so the role check and the view do not resolve the URN again
+        final Envelope<SearchCaseByUrn> resolvedRequest = envelopeFrom(request.metadata(),
+                SearchCaseByUrn.searchCaseByUrn().withValuesFrom(request.payload()).withCaseId(caseId).build());
+        if (isNotInAdvocateRoleByCaseId(resolvedRequest) && !isNonCpsProsecutor) {
             throw new ForbiddenRequestException(USER_HAS_NO_PERMISSION_FOR_PROSECUTOR_VIEW);
         }
-        final Envelope<ProsecutioncaseCaag> responseEnvelop = cpsCaseAccessQueryView.queryProsecutioncaseProsecutorCaag(request);
+        final Envelope<ProsecutioncaseCaag> responseEnvelop = cpsCaseAccessQueryView.queryProsecutioncaseProsecutorCaag(resolvedRequest);
         final ProsecutioncaseCaag prosecutioncaseCaag = removeUnAuthorisedDataForProsecutor(responseEnvelop);
         return envelopeFrom(
                 responseEnvelop.metadata(),

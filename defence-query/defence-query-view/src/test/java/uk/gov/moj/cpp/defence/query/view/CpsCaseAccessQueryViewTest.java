@@ -450,6 +450,26 @@ public class CpsCaseAccessQueryViewTest {
         verifyNoInteractions(defenceQueryService);
     }
 
+    @Test
+    public void shouldUseCaseIdPassedByApiForProsecutorCaagWithoutResolvingUrnAgain() throws IOException {
+        final UUID caseId = randomUUID();
+        final UUID defendantId = randomUUID();
+        when(searchCaseByUrnEnvelope.payload()).thenReturn(SearchCaseByUrn.searchCaseByUrn().withCaseUrn("BULKLEAD01").withCaseId(caseId).build());
+        when(searchCaseByUrnEnvelope.metadata()).thenReturn(metadataBuilder()
+                .withId(randomUUID())
+                .withUserId(randomUUID().toString())
+                .withName("advocate.query.prosecutioncase-prosecutor-caag")
+                .createdAt(now()).build());
+        when(progressionService.getProsecutionCaseDetails(any(), any())).thenReturn(getProsecutionCaseQueryResponsePayload(defendantId));
+        when(progressionService.getProsecutionCaseDetailsForCaag(any(), eq(caseId))).thenReturn(getProsecutionCaseCaagQueryResponsePayload(defendantId, randomUUID()));
+
+        final Envelope<ProsecutioncaseCaag> response = advocateAccessQueryView.queryProsecutioncaseProsecutorCaag(searchCaseByUrnEnvelope);
+
+        assertThat(response.payload(), is(notNullValue()));
+        verify(progressionService).getProsecutionCaseDetailsForCaag(any(), eq(caseId));
+        verifyNoInteractions(prosecutorCaseResolver, defenceQueryService);
+    }
+
     private JsonObject getProsecutionCaseCaagQueryResponsePayload(final UUID authorisedDefendantId, final UUID masterDefendantId) throws IOException {
         final String payload = readFileToString(new File(this.getClass().getClassLoader().getResource("defence.query.prosecutioncase-caag.json").getFile()))
                 .replace("DEFENDANT_ID", authorisedDefendantId.toString())
