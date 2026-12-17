@@ -4,6 +4,7 @@ import static com.google.common.collect.Lists.partition;
 import static java.util.Objects.nonNull;
 import static java.util.UUID.fromString;
 import static java.util.stream.Collectors.toList;
+import static org.apache.commons.lang3.StringUtils.isBlank;
 import static uk.gov.justice.services.messaging.JsonObjects.createObjectBuilder;
 import static uk.gov.justice.services.core.annotation.Component.COMMAND_API;
 import static uk.gov.justice.services.messaging.Envelope.metadataFrom;
@@ -19,6 +20,7 @@ import uk.gov.moj.cpp.defence.query.view.ProsecutionCaseAuthority;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -36,6 +38,9 @@ public class ProgressionService {
     private static final String PROGRESSION_QUERY_PROSECUTIONCASE_CAAG = "progression.query.prosecutioncase.caag";
     private static final String PROGRESSION_QUERY_PROSECUTION_CASE = "progression.query.prosecutioncase";
     private static final String PROGRESSION_QUERY_PROSECUTION_CASES = "progression.query.prosecutorid-prosecutionauthorityid-by-case-id";
+    private static final String PROGRESSION_QUERY_CASE_EXIST_BY_CASE_URN = "progression.query.case-exist-by-caseurn";
+    private static final String CASE_URN = "caseUrn";
+    private static final String IS_GROUP_MASTER = "isGroupMaster";
     private static final String CASE_ID = "caseId";
     public static final String PROSECUTION_CASE = "prosecutionCase";
     public static final String PROSECUTION_CASE_IDENTIFIER = "prosecutionCaseIdentifier";
@@ -65,8 +70,14 @@ public class ProgressionService {
     }
 
     public UUID getProsecutorOrProsecutionCaseAuthorityID(final Metadata metadata, final UUID caseId) {
-        final JsonObject response = getProsecutionCaseDetails(metadata, caseId);
+        return getProsecutorOrProsecutionCaseAuthorityID(getProsecutionCaseDetails(metadata, caseId));
+    }
 
+    /**
+     * Reads the prosecutor id from a {@code progression.query.prosecutioncase} response that the
+     * caller already holds, without asking progression again.
+     */
+    public UUID getProsecutorOrProsecutionCaseAuthorityID(final JsonObject response) {
         if (nonNull(response)) {
             if (hasProsecutorIdFound(response)) {
                 return getProsecutorId(response);
@@ -135,6 +146,53 @@ public class ProgressionService {
 
     private String getCaseIdsAsString(final List<UUID> caseIds) {
         return caseIds.stream().map(Object::toString).collect(Collectors.joining(DELIMITER));
+    }
+
+    /**
+     * Resolves a URN to the id of a civil bulk group's lead (master) case, using progression as the
+     * source of truth. Defence holds no projection of bulk group cases, so prosecutor-side lookups
+     * fall back to this when the URN is not in the defence viewstore (CAD-1943).
+     *
+     * @return the case id, with the prosecution case response already fetched, only when progression
+     * knows the URN and the case is the group master;
+     * empty for an unknown URN, a group member that is not the master, a non-group case, or any
+     * failure calling progression.
+     */
+    public Optional<ResolvedCase> findGroupMasterCaseByUrn(final Metadata metadata, final String urn) {
+        if (isBlank(urn)) {
+            return Optional.empty();
+        }
+        try {
+            final Optional<UUID> caseId = findCaseIdByUrn(metadata, urn.toUpperCase());
+            if (caseId.isEmpty()) {
+                return Optional.empty();
+            }
+            final JsonObject prosecutionCaseResponse = getProsecutionCaseDetails(metadata, caseId.get());
+            return isGroupMaster(prosecutionCaseResponse)
+                    ? Optional.of(ResolvedCase.fromProgression(caseId.get(), prosecutionCaseResponse))
+                    : Optional.empty();
+        } catch (final RuntimeException e) {
+            LOGGER.warn("Unable to resolve group master case from progression for urn {}: {}", urn, e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    private Optional<UUID> findCaseIdByUrn(final Metadata metadata, final String urn) {
+        final JsonEnvelope queryEnvelope = envelopeFrom(metadataFrom(metadata)
+                        .withName(PROGRESSION_QUERY_CASE_EXIST_BY_CASE_URN),
+                createObjectBuilder().add(CASE_URN, urn).build());
+
+        final JsonObject response = requester.requestAsAdmin(queryEnvelope, JsonObject.class).payload();
+        if (nonNull(response) && response.containsKey(CASE_ID)) {
+            return Optional.of(fromString(response.getString(CASE_ID)));
+        }
+        return Optional.empty();
+    }
+
+    private static boolean isGroupMaster(final JsonObject prosecutionCaseResponse) {
+        return nonNull(prosecutionCaseResponse)
+                && prosecutionCaseResponse.containsKey(PROSECUTION_CASE)
+                && prosecutionCaseResponse.getJsonObject(PROSECUTION_CASE).getBoolean(IS_GROUP_MASTER, false);
     }
 
     public JsonObject getProsecutionCaseDetailsForCaag(final Metadata metadata, final UUID caseId) {

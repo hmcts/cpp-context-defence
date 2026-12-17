@@ -55,9 +55,10 @@ import uk.gov.moj.cpp.defence.query.api.service.UsersAndGroupsService;
 import uk.gov.moj.cpp.defence.query.hearing.api.HearingSummary;
 import uk.gov.moj.cpp.defence.query.hearing.api.ProsecutionCaseSummary;
 import uk.gov.moj.cpp.defence.query.view.CpsCaseAccessQueryView;
-import uk.gov.moj.cpp.defence.query.view.DefenceQueryService;
+import uk.gov.moj.cpp.defence.query.view.ProsecutorCaseResolver;
 import uk.gov.moj.cpp.defence.refdata.ProsecutorDetails;
 import uk.gov.moj.cpp.defence.service.ProgressionService;
+import uk.gov.moj.cpp.defence.service.ResolvedCase;
 import uk.gov.moj.cpp.defence.service.ReferenceDataService;
 import uk.gov.moj.cpp.defence.service.UsersGroupQueryService;
 
@@ -85,7 +86,7 @@ public class CpsCaseAccessQueryApi {
     @Inject
     private ProgressionService progressionService;
     @Inject
-    private DefenceQueryService defenceService;
+    private ProsecutorCaseResolver prosecutorCaseResolver;
     @Inject
     private ReferenceDataService referenceDataService;
 
@@ -192,14 +193,28 @@ public class CpsCaseAccessQueryApi {
     public Envelope<ProsecutioncaseCaag> queryProsecutioncaseProsecutorCaag(final Envelope<SearchCaseByUrn> request) {
 
         final UUID userId = request.metadata().userId().isPresent() ? fromString(request.metadata().userId().get()) : null;
-        final UUID caseId = defenceService.getCaseId(request.payload().getCaseUrn());
-        final UUID prosecutorId = progressionService.getProsecutorOrProsecutionCaseAuthorityID(request.metadata(), caseId);
-        final Optional<JsonObject> prosecutorJsonObjectOptional = referenceDataService.getProsecutor(request.metadata(), prosecutorId);
-        final Boolean isNonCpsProsecutor = usersGroupQueryService.validateNonCPSUser(request.metadata(), userId, NON_CPS_PROSECUTORS, prosecutorJsonObjectOptional.get().getString(SHORT_NAME));
-        if (isNotInAdvocateRole(request) && !isNonCpsProsecutor) {
+        final Optional<ResolvedCase> resolvedCase = prosecutorCaseResolver.resolveCaseForProsecution(request.metadata(), request.payload().getCaseUrn());
+        // an unknown case gets the same answer as a case the user may not see (CAD-1943)
+        if (resolvedCase.isEmpty()) {
             throw new ForbiddenRequestException(USER_HAS_NO_PERMISSION_FOR_PROSECUTOR_VIEW);
         }
-        final Envelope<ProsecutioncaseCaag> responseEnvelop = cpsCaseAccessQueryView.queryProsecutioncaseProsecutorCaag(request);
+        final UUID caseId = resolvedCase.get().getCaseId();
+        // fetch the prosecution case at most once per request: reuse it for the prosecutor id and the view
+        final JsonObject prosecutionCaseResponse = resolvedCase.get().getProsecutionCaseResponse()
+                .orElseGet(() -> progressionService.getProsecutionCaseDetails(request.metadata(), caseId));
+        final UUID prosecutorId = progressionService.getProsecutorOrProsecutionCaseAuthorityID(prosecutionCaseResponse);
+        final Optional<JsonObject> prosecutorJsonObjectOptional = nonNull(prosecutorId) ? referenceDataService.getProsecutor(request.metadata(), prosecutorId) : Optional.empty();
+        if (prosecutorJsonObjectOptional.isEmpty()) {
+            throw new ForbiddenRequestException(USER_HAS_NO_PERMISSION_FOR_PROSECUTOR_VIEW);
+        }
+        final Boolean isNonCpsProsecutor = usersGroupQueryService.validateNonCPSUser(request.metadata(), userId, NON_CPS_PROSECUTORS, prosecutorJsonObjectOptional.get().getString(SHORT_NAME));
+        // pass the resolved case id on, so the role check and the view do not resolve the URN again
+        final Envelope<SearchCaseByUrn> resolvedRequest = envelopeFrom(request.metadata(),
+                SearchCaseByUrn.searchCaseByUrn().withValuesFrom(request.payload()).withCaseId(caseId).build());
+        if (isNotInAdvocateRoleByCaseId(resolvedRequest) && !isNonCpsProsecutor) {
+            throw new ForbiddenRequestException(USER_HAS_NO_PERMISSION_FOR_PROSECUTOR_VIEW);
+        }
+        final Envelope<ProsecutioncaseCaag> responseEnvelop = cpsCaseAccessQueryView.queryProsecutioncaseProsecutorCaag(resolvedRequest, prosecutionCaseResponse);
         final ProsecutioncaseCaag prosecutioncaseCaag = removeUnAuthorisedDataForProsecutor(responseEnvelop);
         return envelopeFrom(
                 responseEnvelop.metadata(),

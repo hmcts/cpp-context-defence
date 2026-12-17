@@ -16,6 +16,10 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 import static org.skyscreamer.jsonassert.JSONAssert.assertEquals;
 import static uk.gov.justice.services.messaging.Envelope.metadataBuilder;
@@ -119,6 +123,8 @@ public class CpsCaseAccessQueryViewTest {
     private DefenceGrantAccessRepository defenceGrantAccessRepository;
     @Mock
     private DefenceQueryService defenceQueryService;
+    @Mock
+    private ProsecutorCaseResolver prosecutorCaseResolver;
     @Mock
     private ProgressionService progressionService;
     @Mock
@@ -283,7 +289,7 @@ public class CpsCaseAccessQueryViewTest {
         when(envelope.metadata()).thenReturn(metadata);
         when(jsonPayload.getString("caseUrn")).thenReturn(urn);
         when(jsonPayload.getBoolean(ACTIVE_PROSECUTING_ASSIGNMENTS_ONLY, false)).thenReturn(true);
-        when(defenceQueryService.getCaseId(urn)).thenReturn(caseId);
+        when(prosecutorCaseResolver.resolveCaseIdForProsecution(any(), eq(urn))).thenReturn(caseId);
 
         DefenceAssociation da = new DefenceAssociation();
         DefenceAssociationDefendant defenceAssociationDefendant = new DefenceAssociationDefendant();
@@ -350,6 +356,8 @@ public class CpsCaseAccessQueryViewTest {
         assertThat(prosecutioncaseCaag.getDefendants().get(0).getCaagDefendantOffences().get(0).getCaagResults(), hasSize(1));
         assertThat(prosecutioncaseCaag.getDefendants().get(0).getCaagDefendantOffences().get(0).getCaagResults().get(0).getCaagResultPrompts(), hasSize(1));
         assertThat(prosecutioncaseCaag.getDefendants().get(0).getCaagDefendantOffences().get(1).getCaagResults(), hasSize(0));
+        //the defence case at a glance reads only the defence viewstore, never the bulk-case fallback (CAD-1943, D3)
+        verifyNoInteractions(prosecutorCaseResolver);
     }
 
     @Test
@@ -420,6 +428,92 @@ public class CpsCaseAccessQueryViewTest {
         assertThat(prosecutioncaseCaag.getLinkedApplications().size(), is(2));
     }
 
+    @Test
+    public void shouldQueryProsecutorCaagForBulkLeadCaseResolvedThroughProsecutorCaseResolver() throws IOException {
+        final String leadUrn = "BULKLEAD01";
+        final UUID leadCaseId = randomUUID();
+        final UUID defendantId = randomUUID();
+        when(searchCaseByUrnEnvelope.payload()).thenReturn(SearchCaseByUrn.searchCaseByUrn().withCaseUrn(leadUrn).build());
+        final Metadata metadata = metadataBuilder()
+                .withId(randomUUID())
+                .withUserId(randomUUID().toString())
+                .withName("advocate.query.prosecutioncase-prosecutor-caag")
+                .createdAt(now()).build();
+        when(searchCaseByUrnEnvelope.metadata()).thenReturn(metadata);
+        when(prosecutorCaseResolver.resolveCaseIdForProsecution(metadata, leadUrn)).thenReturn(leadCaseId);
+        when(progressionService.getProsecutionCaseDetails(any(), any())).thenReturn(getProsecutionCaseQueryResponsePayload(defendantId));
+        when(progressionService.getProsecutionCaseDetailsForCaag(any(), eq(leadCaseId))).thenReturn(getProsecutionCaseCaagQueryResponsePayload(defendantId, randomUUID()));
+
+        final Envelope<ProsecutioncaseCaag> response = advocateAccessQueryView.queryProsecutioncaseProsecutorCaag(searchCaseByUrnEnvelope);
+
+        assertThat(response.payload(), is(notNullValue()));
+        verify(progressionService).getProsecutionCaseDetailsForCaag(any(), eq(leadCaseId));
+        verifyNoInteractions(defenceQueryService);
+    }
+
+    @Test
+    public void shouldUseCaseIdPassedByApiForProsecutorCaagWithoutResolvingUrnAgain() throws IOException {
+        final UUID caseId = randomUUID();
+        final UUID defendantId = randomUUID();
+        when(searchCaseByUrnEnvelope.payload()).thenReturn(SearchCaseByUrn.searchCaseByUrn().withCaseUrn("BULKLEAD01").withCaseId(caseId).build());
+        when(searchCaseByUrnEnvelope.metadata()).thenReturn(metadataBuilder()
+                .withId(randomUUID())
+                .withUserId(randomUUID().toString())
+                .withName("advocate.query.prosecutioncase-prosecutor-caag")
+                .createdAt(now()).build());
+        when(progressionService.getProsecutionCaseDetails(any(), any())).thenReturn(getProsecutionCaseQueryResponsePayload(defendantId));
+        when(progressionService.getProsecutionCaseDetailsForCaag(any(), eq(caseId))).thenReturn(getProsecutionCaseCaagQueryResponsePayload(defendantId, randomUUID()));
+
+        final Envelope<ProsecutioncaseCaag> response = advocateAccessQueryView.queryProsecutioncaseProsecutorCaag(searchCaseByUrnEnvelope);
+
+        assertThat(response.payload(), is(notNullValue()));
+        verify(progressionService).getProsecutionCaseDetailsForCaag(any(), eq(caseId));
+        verifyNoInteractions(prosecutorCaseResolver, defenceQueryService);
+    }
+
+    @Test
+    public void shouldReuseProsecutionCasePassedByApiWhenEnrichingProsecutorCaag() throws IOException {
+        final UUID defendantId = randomUUID();
+        final JsonObject caagPayload = getProsecutionCaseCaagQueryResponsePayload(defendantId, randomUUID());
+        final UUID caseId = UUID.fromString(caagPayload.getString("caseId"));
+        final JsonObject fixture = getProsecutionCaseQueryResponsePayload(defendantId);
+        final JsonObject prosecutionCaseResponse = createObjectBuilder()
+                .add("prosecutionCase", createObjectBuilder(fixture.getJsonObject("prosecutionCase")).add("id", caseId.toString()))
+                .build();
+        givenProsecutorCaagRequestFor(caseId);
+        when(progressionService.getProsecutionCaseDetailsForCaag(any(), eq(caseId))).thenReturn(caagPayload);
+
+        final Envelope<ProsecutioncaseCaag> response = advocateAccessQueryView.queryProsecutioncaseProsecutorCaag(searchCaseByUrnEnvelope, prosecutionCaseResponse);
+
+        assertThat(response.payload(), is(notNullValue()));
+        verify(progressionService, never()).getProsecutionCaseDetails(any(), any());
+    }
+
+    @Test
+    public void shouldFetchProsecutionCaseWhenThePassedOneIsForAnotherCase() throws IOException {
+        final UUID defendantId = randomUUID();
+        final JsonObject caagPayload = getProsecutionCaseCaagQueryResponsePayload(defendantId, randomUUID());
+        final UUID caseId = UUID.fromString(caagPayload.getString("caseId"));
+        final JsonObject otherCaseResponse = getProsecutionCaseQueryResponsePayload(defendantId);
+        givenProsecutorCaagRequestFor(caseId);
+        when(progressionService.getProsecutionCaseDetailsForCaag(any(), eq(caseId))).thenReturn(caagPayload);
+        when(progressionService.getProsecutionCaseDetails(any(), eq(caseId))).thenReturn(getProsecutionCaseQueryResponsePayload(defendantId));
+
+        final Envelope<ProsecutioncaseCaag> response = advocateAccessQueryView.queryProsecutioncaseProsecutorCaag(searchCaseByUrnEnvelope, otherCaseResponse);
+
+        assertThat(response.payload(), is(notNullValue()));
+        verify(progressionService).getProsecutionCaseDetails(any(), eq(caseId));
+    }
+
+    private void givenProsecutorCaagRequestFor(final UUID caseId) {
+        when(searchCaseByUrnEnvelope.payload()).thenReturn(SearchCaseByUrn.searchCaseByUrn().withCaseUrn("BULKLEAD01").withCaseId(caseId).build());
+        when(searchCaseByUrnEnvelope.metadata()).thenReturn(metadataBuilder()
+                .withId(randomUUID())
+                .withUserId(randomUUID().toString())
+                .withName("advocate.query.prosecutioncase-prosecutor-caag")
+                .createdAt(now()).build());
+    }
+
     private JsonObject getProsecutionCaseCaagQueryResponsePayload(final UUID authorisedDefendantId, final UUID masterDefendantId) throws IOException {
         final String payload = readFileToString(new File(this.getClass().getClassLoader().getResource("defence.query.prosecutioncase-caag.json").getFile()))
                 .replace("DEFENDANT_ID", authorisedDefendantId.toString())
@@ -447,7 +541,7 @@ public class CpsCaseAccessQueryViewTest {
         when(envelope.metadata()).thenReturn(metadata);
         when(jsonPayload.getString("caseUrn")).thenReturn(urn);
         when(jsonPayload.getBoolean(ACTIVE_PROSECUTING_ASSIGNMENTS_ONLY, false)).thenReturn(true);
-        when(defenceQueryService.getCaseId(urn)).thenReturn(caseId);
+        when(prosecutorCaseResolver.resolveCaseIdForProsecution(any(), eq(urn))).thenReturn(caseId);
 
         when(userGroupService.getOrganisationDetailsForUser(userId, metadata, requester)).thenReturn(Organisation.organisation().withOrgId(orgId).build());
         when(defenceAssociationRepository.findByOrganisationIdAndCaseId(orgId, caseId)).thenReturn(emptyList());
@@ -476,7 +570,7 @@ public class CpsCaseAccessQueryViewTest {
         when(envelope.metadata()).thenReturn(metadata);
         when(jsonPayload.getString("caseUrn")).thenReturn(urn);
         when(jsonPayload.getBoolean(ACTIVE_PROSECUTING_ASSIGNMENTS_ONLY, false)).thenReturn(false);
-        when(defenceQueryService.getCaseId(urn)).thenReturn(caseId);
+        when(prosecutorCaseResolver.resolveCaseIdForProsecution(any(), eq(urn))).thenReturn(caseId);
 
         when(userGroupService.getOrganisationDetailsForUser(userId, metadata, requester)).thenReturn(Organisation.organisation().withOrgId(orgId).build());
         DefenceAssociation da = new DefenceAssociation();

@@ -34,6 +34,7 @@ import uk.gov.moj.cpp.defence.persistence.entity.DefenceClient;
 import uk.gov.moj.cpp.defence.persistence.entity.IdpcDetails;
 import uk.gov.moj.cpp.defence.service.DefendantAllocationService;
 import uk.gov.moj.cpp.defence.service.ProgressionService;
+import uk.gov.moj.cpp.defence.service.ResolvedCase;
 import uk.gov.moj.cpp.defence.service.ReferenceDataService;
 import uk.gov.moj.cpp.defence.service.UsersGroupQueryService;
 
@@ -83,6 +84,9 @@ public class DefenceQueryView {
 
     @Inject
     private DefenceQueryService defenceQueryService;
+
+    @Inject
+    private ProsecutorCaseResolver prosecutorCaseResolver;
 
     @Inject
     private DefendantAllocationService pleaService;
@@ -368,12 +372,16 @@ public class DefenceQueryView {
     public Envelope<CaseForProsecutorAssignment> findCaseForProsecutorAssignment(final Envelope<SearchCaseByUrn> query) {
         final String caseUrn = query.payload().getCaseUrn()!=null &&
                 !query.payload().getCaseUrn().isEmpty()?query.payload().getCaseUrn().toUpperCase():query.payload().getCaseUrn();
-        final UUID caseId = defenceQueryService.getCaseId(caseUrn);
-        if (isNull(caseId)) {
+        final Optional<ResolvedCase> resolvedCase = prosecutorCaseResolver.resolveCaseForNonCpsProsecutor(query.metadata(), caseUrn);
+        if (resolvedCase.isEmpty()) {
             return prepareErrorResponseForProsecutorAssignment(query, CASE_NOT_FOUND, null);
         }
+        final UUID caseId = resolvedCase.get().getCaseId();
         final UUID userId = query.metadata().userId().isPresent() ? fromString(query.metadata().userId().get()) : null;
-        final UUID prosecutorId = progressionService.getProsecutorOrProsecutionCaseAuthorityID(query.metadata(), caseId);
+        // a bulk lead's prosecution case was already fetched while resolving it; do not fetch it again
+        final UUID prosecutorId = resolvedCase.get().getProsecutionCaseResponse()
+                .map(progressionService::getProsecutorOrProsecutionCaseAuthorityID)
+                .orElseGet(() -> progressionService.getProsecutorOrProsecutionCaseAuthorityID(query.metadata(), caseId));
         if (nonNull(prosecutorId)) {
             final Optional<JsonObject> prosecutorJsonObjectOptional = referenceDataService.getProsecutor(query.metadata(), prosecutorId);
             if (prosecutorJsonObjectOptional.isPresent()) {

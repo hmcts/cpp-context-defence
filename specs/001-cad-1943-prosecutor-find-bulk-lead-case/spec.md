@@ -1,23 +1,18 @@
 # Feature Specification: Prosecutor can find and open the civil bulk LEAD case via "Find your case"
 
 **Jira**: CAD-1943 (story, parent CAD-911 *Bulk Civil case – Progression*). Raised from CAD-1837 (withdrawn). Related: CAD-1052, CAD-1877 / CAD-2038 / RQA-17652 (E2E), CAD-2009 (group from moved cases).
-**Created**: 2026-12-15
-**Status**: Draft. D3–D6 decided 2026-12-15; D1 and D2 still open (§7). No code has changed.
-**Branches**: `cpp-context-defence` → `team/bulk` (created locally from main; no remote branch yet). `cpp-context-progression` → `team/civil-bulk`. UI repos → main (no change expected).
-**Research**: [research.md](research.md). Read it first. **Plan**: [plan.md](plan.md).
+**Created**: 2026-12-15. **Updated**: 2026-12-16 (D1 = option D, on-demand lookup; D7 = support advocate assignment; DF1 settled).
+**Status**: Draft. D1 and D3–D6 decided. D2 no longer needed. D7 decided: (a) support advocate assignment (§7). No code has changed.
+**Branches**: `cpp-context-defence` → `dev/CAD-1943`, cut from `team/civil-bulk` (all work for this story). No progression change. UI repos → main (no change expected).
+**Research**: [research.md](research.md). Read it first (§10: D1 options analysis; §11: advocate assignment journey). **Plan**: [plan.md](plan.md).
 
 ---
 
-## 0. RESUME HERE (paused 2026-12-15)
+## 0. RESUME HERE
 
-**Decided**: D3 = block defence access to group leads; it looks like *case not found*. D4 = no backfill (no prod data). D5 = member cases are never stored in `defence_case`. D6 = the org match applies to the lead.
+**Decided**: D1 = **option D**: defence looks the lead up in progression when the prosecutor searches, and stores nothing (2026-12-16). D3 = block defence access to bulk cases; it looks like *case not found*. D4 = no backfill. D5 = member cases are never found. D6 = the org match applies to the lead. D7 = **(a)**: the advocate assignment journey is supported end to end; the advocate's role lookup uses the same resolver (2026-12-16). D2 (keep the lead current) is no longer needed: progression always knows the current lead.
 
-**Open, for the user to decide:**
-1. **D1 — mechanism** (§5.1): A = reuse `public.progression.prosecution-case-created` (also reaches PCF and PCF-DLRM); B = defence queries progression on `group-prosecution-cases-created` (read-before-write race); **C = new `public.progression.group-master-case-created` (recommended)**.
-2. **D2 — keep the lead current** when it changes (`newGroupMaster` on case removal; `group-created-from-moved-cases`, CAD-2009). Recommended: yes. Without it, `group_id` and DF5–DF6 can be dropped.
-3. Review the storage design in §5.2: lead stored as a `defence_case` row with `is_group_master` + `group_id` (changeset 043) and **no `defence_client` rows**. Single civil = `is_civil=true AND is_group_member=false`.
-
-**Next steps after D1/D2**: commit the spec on `team/bulk` → (optional) comment on CAD-1943 → implement per [plan.md](plan.md) (progression P1–P4 first, then defence DF1–DF10).
+**Next**: review this spec and the plan → (optional) comment on CAD-1943 → implement per [plan.md](plan.md) (DF2–DF7; DF1 was settled on 2026-12-16), using TDD.
 
 ## 1. Problem
 
@@ -30,14 +25,17 @@ The business need (Danny, 2026-12-15) is for the prosecutor to reach **at least 
 ## 2. Scope
 
 **In scope**
-- Register the bulk group's **lead case** (`isGroupMaster=true`) in the defence context. Keep it registered when the lead changes.
-- The prosecutor (non-CPS, org-matched) finds the lead by URN via `find-non-cps-case` and lands on the prosecutor CAAG (`case-at-a-glance-cps/{urn}/prosecuting`).
-- Keep defence users from finding bulk cases or declaring representation for them (Confluence decision #4), including the lead once it exists in defence.
-- Tests: unit, defence and progression integration tests, and an E2E scenario added to the CAD-1877/CAD-2038 suite.
+- The prosecutor (non-CPS, org-matched) finds the bulk group's **lead case** (`isGroupMaster=true`) by URN via `find-non-cps-case` and lands on the prosecutor CAAG (`case-at-a-glance-cps/{urn}/prosecuting`).
+- When the lead changes (case removed from group, CAD-2009 group from moved cases), the **current** lead is found.
+- Defence users still cannot find bulk cases or declare representation for them (Confluence decision #4).
+- The prosecutor's **advocate assignment** journey for the lead ("Assign a case" → grant access → the advocate opens the case). It works end to end (D7 = a, §5.4).
+- Tests: unit, defence integration tests (progression stubbed), and an E2E scenario added to the CAD-1877/CAD-2038 suite.
 
 **Out of scope**
-- Prosecutor access to **member** (non-lead) cases by URN. Member cases are **not** stored in the defence case table, so searching a member URN returns `CASE_NOT_FOUND` (D5).
-- Defence or advocate access to any bulk case (decision #4).
+- Prosecutor access to **member** (non-lead) cases by URN: they return `CASE_NOT_FOUND` (D5).
+- Access for defence users, including advocates acting for the defence, to any bulk case (decision #4). Prosecution advocates assigned by the prosecutor are in scope (D7).
+- Any change to progression, PCF, PCF-DLRM or the UI.
+- Storing bulk cases in the defence viewstore. No event subscription, no liquibase change.
 - Professional check-in, hearing changes, and UI redesign of the CAAG for bulk.
 - A case once removed from the group is already registered as an individual case today (`case-removed-from-group-cases`). That behaviour is unchanged.
 
@@ -52,113 +50,126 @@ The business need (Danny, 2026-12-15) is for the prosecutor to reach **at least 
 | AC5 | The lead case is **removed/moved** from the group and a new lead is assigned | The prosecutor searches the **new** lead URN | Found, and opens its CAAG. The old lead, now an individual case, is also findable as a normal civil case |
 | AC6 | A new group is created from moved cases (CAD-2009) | The prosecutor searches that group's lead URN | Found |
 | AC7 | A defence user | They search for the lead defendant or lead URN via *Associate or disassociate to a case* (name + DOB, with or without URN, or organisation name), or any other defence-user lookup by URN or case | Same outcome as when the case does not exist: no result, or `CASE_NOT_FOUND`. Nothing reveals that a bulk case exists (D3, decision #4) |
-| AC8 | Single (non-bulk) civil and crime cases | Any of the above journeys | Behaviour is unchanged (regression) |
+| AC8 | Single (non-bulk) civil and crime cases | Any of the above journeys | Behaviour is unchanged (regression). No extra call to progression when the URN is in `defence_case` |
+| AC9 | Progression is unavailable or errors during the fallback lookup | The prosecutor searches a URN not in `defence_case` | `CASE_NOT_FOUND` (or the existing technical-error handling). No partial or misleading result |
+| AC10 | An org-matched LA prosecutor has assigned a prosecution advocate to the lead via "Assign a case" | The advocate searches the lead URN on *Find a case* (`find-advocate-case`) | They land on the lead's CAAG in the prosecuting view and can upload documents as an assigned prosecution advocate |
+| AC11 | As AC10, and the assignment is then removed | The advocate searches the lead URN | "Case not found…" (unchanged revocation behaviour) |
 
 ## 4. Functional requirements
 
-- **FR1** Progression publishes a new public event `public.progression.group-master-case-created`. It carries the same `prosecutionCase` payload as `prosecution-case-created`, and is raised from the `progression.event.prosecution-case-created` handler when `groupId != null && isGroupMaster == true`. The existing suppression of `public.progression.prosecution-case-created` for group cases stays, so PCF and PCF-DLRM are unaffected.
-- **FR2** Defence subscribes to FR1 and sends `defence.command.prosecution-case-receive-details` for the lead, with `isGroupMember=true`, `isGroupMaster=true` and `groupId`.
-- **FR3** Defence persists `isGroupMaster` and `groupId` on `defence_case` (new liquibase changeset `043`). They flow through `CaseDetails` → `ProsecutionCaseReceived` → `CaseEventListener`.
-- **FR4** On `public.progression.case-removed-from-group-cases`, when `newGroupMaster` is present, defence also registers the new master as in FR2. The existing handling of `removedCase` stays.
-- **FR5** On `public.progression.group-created-from-moved-cases`, defence fetches the lead (`leadCaseId`) with `ProgressionService.getProsecutionCaseByCaseId` and registers it as in FR2.
-- **FR6** Only the lead is ever stored in `defence_case` for an active group. Member cases are never registered (D5). `findCaseForProsecutorAssignment` still returns `CASE_NOT_FOUND` for a group case that is not the master, as a defensive check; the prosecutor CAAG query applies the same rule. The existing org match (`validateNonCPSUserOrg`: "Non CPS Prosecutors" group with `prosecutingAuthority` equal to the case prosecutor's short name) must apply unchanged to the lead (D6).
-- **FR7** Defence users are blocked from group lead cases, and the block looks like *case not found* (D3):
-  - every defence-user search query in `DefenceClientRepository`/`DefenceQueryService` excludes cases with `isGroupMember=true`. The ones that don't today are the URN-based and no-`isCivil` variants (research §5). The response is the same as a search with no match;
-  - any defence-user lookup by URN or case id (e.g. associate, IDPC access, defence CAAG) that resolves to a group case returns the same "not found" response it gives for an unknown case. It does not return a forbidden or bulk-specific error;
-  - defence assignment and representation commands for a group case are rejected with the not-found outcome.
-- **FR8** Re-delivery is idempotent. Receiving the same lead twice, or receiving the lead and later its removal, leaves one consistent `defence_case` row.
+- **FR1** Defence adds a **prosecutor-only** URN resolver, `ProsecutorCaseResolver`, with two entry points (see FR2):
+  1. Look up `defence_case` by URN, as today (`DefenceQueryService.getCaseId`). If found, return it. No progression call.
+  2. Otherwise call `progression.query.case-exist-by-caseurn` (admin request) to get the `caseId` for the URN. If none, return not found.
+  3. Fetch the case (`progression.query.prosecutioncase`, admin request) and accept it **only if** `prosecutionCase.isGroupMaster == true`. Anything else returns not found. This covers members (D5) and any non-group case that is in progression but not in defence.
+- **FR2** The resolver is used **only** by the prosecutor journey:
+  - `defence.case-for-prosecutor-assignment` (`DefenceQueryView.findCaseForProsecutorAssignment`);
+  - `advocate.query.prosecutioncase-prosecutor-caag`, both API (`CpsCaseAccessQueryApi`) and view (`CpsCaseAccessQueryView`);
+  - the assigned prosecution advocate's role lookup `advocate.query.role-in-case` (FR8).
+
+  `DefenceQueryService.getCaseId(urn)` and every defence-user query stay unchanged.
+
+  Every organisation group, defence lawyers included, may call these queries. So the resolver has two entry points:
+  - `resolveCaseIdForNonCpsProsecutor` for `case-for-prosecutor-assignment`: the progression fallback runs **only** when the logged-in user is in "Non CPS Prosecutors". Anyone else gets `CASE_NOT_FOUND` for a bulk case, as for an unknown case. Without this gate a defence lawyer would get `ORGANISATION_NOT_PROSECUTING_AUTHORITY` plus the prosecutor's name, revealing that the case exists (D3).
+  - `resolveCaseIdForProsecution` for the prosecutor CAAG and `role-in-case`: no group gate, because assigned advocates can be in any advocate or defence group. These callers already check prosecution access to the resolved case. In the prosecutor CAAG an unknown case, or a case whose prosecutor cannot be found, now returns 403, the same as a case the user may not see (previously a 500).
+- **FR3** After the resolver returns a `caseId`, the existing logic runs unchanged: prosecutor resolution (`getProsecutorOrProsecutionCaseAuthorityID`), reference data, and org match (`validateNonCPSUserOrg` / `validateNonCPSUser`) (D6).
+- **FR4** Nothing about a bulk case is written to the defence viewstore. No new subscription, command, event or liquibase changeset.
+- **FR5** Defence users get no new path to bulk cases (D3). Because no bulk case exists in `defence_case` or `defence_client`, every defence-user search and lookup already returns "not found". The only change needed is regression tests that prove it.
+- **FR6** Failure handling: if a progression call in FR1 fails or returns an unexpected payload, the resolver returns not found and logs a warning (case id/URN only, no personal data). It doesn't throw.
+- **FR7** Duplicate URNs: **decided 2026-12-16 (DF1):** a bulk lead's URN is never shared with another case. So `progression.query.case-exist-by-caseurn` is used as is. It returns the first search row (`ProsecutionCaseQuery.java:722`), and multiple rows for one case (one per defendant) all carry the same caseId. Case detail comes from `progression.query.prosecutioncase`, which is good enough; no lighter query is needed.
+- **FR8** Advocate assignment (D7 = a): the advocate's URN lookups also use the resolver: `advocate.query.role-in-case` (`CpsCaseAccessQueryView.findAdvocatesRoleInCase:236`) and therefore the advocate branch of the prosecutor CAAG (`CpsCaseAccessQueryApi.isNotInAdvocateRole`). The resolver still returns only the group master, and the advocate's existing prosecuting-assignment check (`isProsecutingTheCaseWithActiveAssignments`) still decides access. Assignment, removal and expiry are already by caseId and need no change. The defence-user branch of `role-in-case` (`authorizedDefendantIds`) stays empty because no `defence_client` rows exist, so D3 holds.
 
 ## 5. Design
 
-### 5.0 Chosen approach (recommended: option C, pending D1)
+### 5.0 Chosen approach: option D (on-demand lookup)
 
 ```
-progression (team/civil-bulk)                       defence (team/bulk)
-progression.event.prosecution-case-created
-  ├─ groupId == null      → public.progression.prosecution-case-created   (unchanged) ─▶ receive-details
-  └─ isGroupMaster == true → public.progression.group-master-case-created (NEW)       ─▶ receive-details(isGroupMaster)
-progression.event.case-removed-from-group-cases
-  └─ public.progression.case-removed-from-group-cases (unchanged payload)              ─▶ removedCase  (today)
-                                                                                       ─▶ newGroupMaster (NEW)
-public.progression.group-created-from-moved-cases {leadCaseId}                         ─▶ query case → receive-details (NEW)
-
-UI find-non-cps-case → defence.case-for-prosecutor-assignment → defence_case(urn, isGroupMaster) → CAAG
+UI find-non-cps-case ─▶ defence.query.case-for-prosecutor-assignment
+                          └─ resolveCaseIdForNonCpsProsecutor(urn)
+                               ├─ defence_case.urn hit ─────────────▶ caseId   (today's path, unchanged)
+                               └─ miss, user in Non CPS Prosecutors ─▶ progression.query.case-exist-by-caseurn ─▶ caseId?
+                                          └─▶ progression.query.prosecutioncase ─▶ isGroupMaster?
+                                                 ├─ true  ─▶ caseId
+                                                 └─ false ─▶ CASE_NOT_FOUND
+                          └─ existing org match (D6) ─▶ success | ORGANISATION_NOT_PROSECUTING_AUTHORITY
+UI case-at-a-glance-cps/{urn}/prosecuting ─▶ advocate.query.prosecutioncase-prosecutor-caag
+                          └─ same resolver (API + view) ─▶ existing org check ─▶ CAAG from progression
+UI find-advocate-case ─▶ advocate.query.role-in-case (FR8)
+                          └─ same resolver ─▶ existing prosecuting-assignment check ─▶ prosecuting | not found
 ```
 
 ### 5.1 Options considered (D1)
 
-| Option | What | Pros | Cons |
-|---|---|---|---|
-| A | Publish existing `public.progression.prosecution-case-created` for the lead | Smallest change: one line in progression, none in defence subscription | PCF and PCF-DLRM also consume it. Their group-case behaviour isn't analysed; there's a risk of duplicate processing or a wrong status for a group lead |
-| B | Defence subscribes to existing `public.progression.group-prosecution-cases-created {groupId}` and queries `progression.query.group-cases` for the lead | Defence-only change | Race: the event is raised from `court-proceedings-initiated` and the progression viewstore may not hold the cases yet. Needs retry or redelivery logic. Two extra calls |
-| **C (rec.)** | New public event for the lead with the full case payload | No race, no impact on other consumers, explicit contract | Touches two repos, plus a new public schema |
+Full analysis in research §10.
 
-### 5.2 How the lead is stored in defence, and told apart from a single civil case
-
-**Table `defence_case`** (`DefenceCase.java`). Today it has `id, urn, prosecution_authority_code, is_civil, is_group_member` (042). Changeset 043 adds `is_group_master boolean default false` and `group_id uuid null`.
-
-Example rows (synthetic values):
-
-| Case | id | urn | prosecution_authority_code | is_civil | is_group_member | is_group_master | group_id | `defence_client` rows |
-|---|---|---|---|---|---|---|---|---|
-| Crime case | c1 | `<URN-CRIME>` | `<PA-1>` | false | false | false | null | yes, per defendant (today) |
-| Single civil case | c2 | `<URN-CIVIL>` | `<PA-LA>` | **true** | **false** | false | null | yes, per defendant (today) |
-| **Bulk lead (new)** | c3 | `<URN-LEAD>` | `<PA-LA>` | **true** | **true** | **true** | g1 | **none** |
-| Bulk member | — | — | — | — | — | — | — | not stored (D5) |
-| Case removed from group (today's path) | c4 | `<URN-REMOVED>` | `<PA-LA>` | true | false (forced) | false | null | yes: it is now an individual civil case |
-
-**Rule**: `is_group_member = true` means a bulk case. With D5, the only such rows are leads, and `is_group_master = true` makes that explicit. A single civil case is `is_civil = true AND is_group_member = false`.
-
-**Why store the lead without defendants**: `receiveDetails` normally creates a `DefenceClient` per defendant. 85 queries in `DefenceClientRepository` search those rows, and only 18 join `defence_case`. Not storing the lead's defendant removes the lead from every defence-user name/DOB/organisation search by construction, which delivers D3 without auditing all 85 queries. The prosecutor journey does not need them:
-- `findCaseForProsecutorAssignment` uses only `defence_case.urn`;
-- the prosecutor CAAG content comes from progression;
-- the CAAG's `defence.query.associated-organisation` returns an empty association for an unknown defendant (`DefenceAssociationQueryView.java:65-79`).
-
-Verify the CAAG in STE (U1).
-
-**Why `group_id`**: when the lead changes (D2), the new lead arrives with the same `group_id`. Defence sets `is_group_master = false` on any other row for that group, or deletes it, so only one lead row per group exists. Without `group_id`, defence cannot find the stale lead.
-
-**Where the flags are read**:
-
-| Path | Single civil (c2) | Bulk lead (c3) |
+| Option | What | Verdict |
 |---|---|---|
-| Prosecutor `case-for-prosecutor-assignment` | found, then org match | found, then org match (D6) |
-| Prosecutor CAAG `prosecutioncase-prosecutor-caag` | allowed after org match | allowed after org match |
-| Defence-user lookups by URN or case id (`defence_case` only, e.g. IDPC/CAAG for defence) | as today | `is_group_member = true` → same response as an unknown case (D3) |
-| Defence-user searches via `defence_client` | as today | no rows → nothing found (D3) |
-| Defence associate / representation commands | as today | case or defendant unknown → not found (D3) |
+| A | Stop suppressing `public.progression.prosecution-case-created` for the lead | Rejected: also reaches PCF (likely a no-op, unproven) and PCF-DLRM; needs storage, D2 and D3 work |
+| B | Defence subscribes to `group-prosecution-cases-created {groupId}` and queries progression | Rejected: read-before-write race; needs storage, D2 and D3 work |
+| C | New `public.progression.group-master-case-created` | Rejected: two repos, ~9d; needs storage, D2 and D3 work |
+| **D** | **Prosecutor URN lookup falls back to progression; accept only the group master** | **Chosen**: defence only, ~4.75d incl. advocate assignment, no storage; D2 and D3 are satisfied by construction |
+| E | Add the lead case to `group-prosecution-cases-created` (additive field) | Rejected: two repos; needs storage, D2 and D3 work |
+| F | Defence consumes a private progression event, or the UI calls progression directly | Rejected: breaks context boundaries, or skips the org match |
 
-**Write path**:
-```
-group-master-case-created(prosecutionCase{groupId:g1, isGroupMember:true, isGroupMaster:true, isCivil:true, defendants:[…]})
- → DefenceClientMapEventProcessor  → defence.command.prosecution-case-receive-details
-     caseDetails{caseId:c3, prosecutorCaseReference:<URN-LEAD>, prosecutor, isCivil:true, isGroupMember:true, isGroupMaster:true, groupId:g1}
-     defendants: []   ← dropped for a group master
- → CaseDefenceClientMap.receiveDetails → ProsecutionCaseReceived{caseId, urn, prosecutingAuthority, isCivil, isGroupMember, isGroupMaster, groupId}
- → CaseEventListener → upsert defence_case c3; clear is_group_master on other rows with group_id g1
-```
-`removedCase` from `case-removed-from-group-cases` is registered with `isGroupMember=false, isGroupMaster=false, groupId=null`, plus its defendants, so it becomes a normal civil case.
+### 5.2 Why no storage
+
+- Defence keeps no copy of bulk cases. So no defence-user query (85 in `DefenceClientRepository`, plus the `defence_case` lookups) can return one. The two prosecutor queries that defence users may also call are gated (FR2), so D3 holds there too.
+- Progression is the source of truth for which case is the group master. So a lead change (`newGroupMaster`, CAD-2009) needs no defence work (former D2, FR4/FR5).
+- The prosecutor journey already depends on progression at search time (prosecutor resolution and CAAG content), so there is no new availability dependency.
+
+### 5.3 Trade-offs accepted
+
+- A synchronous cross-context call on the **miss** path only: two admin queries when the URN is not in `defence_case`. Hits, so all single civil and crime cases, are unchanged (AC8).
+- It departs from the defence pattern of keeping its own projection. This is accepted for a lead-only, prosecutor-only scope. If prosecutor access to bulk cases grows (for example to member cases), revisit option C.
+- Every miss on *Find your case*, typos included, now costs one progression call (`case-exist-by-caseurn`). The second call happens only when progression knows the URN.
+- A CPS prosecutor who searches a bulk lead URN gets `ORGANISATION_NOT_PROSECUTING_AUTHORITY`, the same as for a single civil LA case today.
+
+### 5.4 Advocate assignment journey (D7)
+
+See research §11 for the trace. The prosecutor-side "Assign a case" screen (`/defence/assign-case`) calls the same `case-for-prosecutor-assignment` query as *Find your case*. It then routes to `grant-access/{caseId}` and sends `defence.command.advocate.assign-case`. The command validates the case through **progression by caseId** (prosecution authority, org match), not through `defence_case`. The resulting `prosecution_organisation_access` / `prosecution_advocate_access` rows are keyed by `case_id` and have no foreign key to `defence_case`. So, with FR1–FR2 alone:
+
+| Step | Bulk lead with D (FR1–FR2 only) |
+|---|---|
+| Prosecutor "Assign a case" → search the lead URN | Found (fallback) → grant-access page |
+| Assign an advocate by email | Succeeds; access rows written for the lead caseId |
+| Advocate "Find a case" → `role-in-case` by URN | `getCaseId(urn)` → `defence_case` miss → **no role → "Case not found"** |
+| Advocate CAAG | Fails (role check by URN) |
+
+What defence stores in this journey: only the **assignment** rows (who may prosecute which caseId), written by the existing assignment events. It stores no case or defendant data.
+
+| | (a) Support | (b) Block |
+|---|---|---|
+| Change | Use the resolver in `findAdvocatesRoleInCase` (and so in the advocate CAAG role check) | Check `isGroupMember` in `CaseAccessCommandApi` for both assign commands; decide the UX for the grant-access page |
+| Effort | ~1d incl. tests | ~0.5–0.75d incl. tests |
+| Business fit | LA prosecutors can instruct counsel for bulk hearings, the same as for single civil cases | Prosecutors handle the lead themselves |
+| Risk | The advocate also sees the CAAG of a bulk lead (same U1 checks). After a lead change the assignment stays on the old case (now individual), so re-assign the new lead | The grant-access page needs a check or the submit fails late; assign-by-hearing needs the same check |
+| D3 (defence block) | Unaffected: the defence-user branch has no `defence_client` rows | Unaffected |
+
+**Decided 2026-12-16: (a).** It is the natural continuation of the prosecutor journey, and it costs little. Decision #4 restricts **defence** users only. A prosecution advocate is acting for the prosecutor.
 
 ## 6. Non-functional
 
-- No UI change expected (research §2). Verify the CAAG renders for a civil group lead.
-- Data migration: additive columns `is_group_master boolean default false` and `group_id uuid null` on `defence_case`. Rollback is to drop the columns.
-- No backfill (D4): there is no bulk data in prod. Test environments re-create bulk data after deploy.
+- No UI change expected (research §2). Verify that the CAAG renders for a civil group lead (U1).
+- No data migration and no backfill (D4 is moot: nothing is stored).
+- Logging: the resolver logs at info level when it resolves via progression (URN and caseId only).
+- Performance: there is no cost on hits. On a miss, there are at most two admin queries to progression. `progression.query.prosecutioncase` also loads hearings. This was accepted as good enough (DF1, 2026-12-16).
 
-## 7. Open decisions
+## 7. Decisions
 
-| # | Decision | Recommendation | Owner |
+| # | Decision | Outcome | Owner |
 |---|---|---|---|
-| D1 | Mechanism: A / B / C (§5.1) | **C**: new `public.progression.group-master-case-created` | Dev + progression team |
-| D2 | Keep the lead current when it changes (FR4, FR5) | **Yes**. Otherwise AC5 and AC6 fail after a bulk case move | Danny / BA |
-| D3 | Defence exposure to the lead | **Decided 2026-12-15: block.** Defence users get the same response as for a non-existent case (FR7) | User |
-| D4 | Backfill existing bulk groups | **Decided 2026-12-15: no backfill.** No bulk data exists in prod; re-create test data | User |
-| D5 | Member cases | **Decided 2026-12-15:** member cases are not stored in the defence case table; a member URN gives plain `CASE_NOT_FOUND` | User |
-| D6 | Org match | **Decided 2026-12-15:** the org match must apply to the lead (FR6, AC3). Still verify in STE with CAD-1877 data that the bulk lead's prosecutor resolves in reference data | User / QA |
+| D1 | Mechanism | **Decided 2026-12-16: option D**: on-demand lookup in progression, prosecutor-only, group master only | User |
+| D2 | Keep the lead current when it changes | **Not needed**: progression's current `isGroupMaster` is read at search time | — |
+| D3 | Defence exposure to the lead | **Decided 2026-12-15: block.** Met by construction: nothing is stored (FR5) | User |
+| D4 | Backfill existing bulk groups | **Decided 2026-12-15: no backfill.** Moot: nothing is stored | User |
+| D5 | Member cases | **Decided 2026-12-15:** a member URN gives plain `CASE_NOT_FOUND` (FR1 step 3) | User |
+| D6 | Org match | **Decided 2026-12-15:** the org match applies to the lead (FR3, AC3). Still verify in STE with CAD-1877 data that the bulk lead's prosecutor resolves in reference data | User / QA |
+| D7 | Advocate assignment for the bulk lead (§5.4, FR8) | **Decided 2026-12-16: (a) support.** The resolver is also used for the advocate's role lookup. (b) block was rejected | User |
 
 ## 8. Risks
 
 - Prosecutor resolution for a civil bulk lead (`getProsecutorOrProsecutionCaseAuthorityID`) is not verified (research §8). If it fails, the result is `ORGANISATION_NOT_PROSECUTING_AUTHORITY` or `CASE_NOT_FOUND`.
-- The prosecutor CAAG for a group lead may show a "bulk" defendant or pull related data (timeline, associated organisation) that behaves differently. Covered by an IT and E2E.
-- CAD-2009 (`group-created-from-moved-cases`) is only on progression `team/civil-bulk`. FR5 depends on its merge order.
-- D3 and D5 interaction: a case removed from the group is registered today from `removedCase`. If that payload still has `isGroupMember=true` or a `groupId`, FR7 would hide a case that is now individual. Verify the `removedCase` flags in a progression IT, and force `isGroupMember=false` and `isGroupMaster=false` in defence for `removedCase` if needed (part of DF5).
+- The prosecutor CAAG for a group lead may show a "bulk" defendant or pull related data (timeline, associated organisation) that behaves differently. `defence.query.associated-organisation` returns an empty association for a defendant that defence doesn't know (`DefenceAssociationQueryView.java:65-79`). Covered by an IT and E2E.
+- Progression's access control for `case-exist-by-caseurn` allows "System Users". Defence calls it with `requestAsAdmin`, as it does for its other progression queries. Confirm in the IT.
+- FR1–FR2 without FR8 leave advocate assignment half-working: the assignment succeeds, but the advocate can't find the case. Ship them together.
+- Assign-by-hearing (`assign-case-by-hearing-listing`) picks cases by caseId from a hearing list and doesn't go through `case-for-prosecutor-assignment`. Whether a bulk lead appears in that list isn't traced. Verify in QA that it works for the lead.
+- Any other prosecutor screen reached from the CAAG that resolves the case by URN through `DefenceQueryService.getCaseId` would fail for a bulk lead. Check for one in DF2 and U1, and route it through the resolver.

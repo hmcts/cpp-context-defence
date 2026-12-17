@@ -1,7 +1,7 @@
 # Research: CAD-1943 — Prosecutor "Find your case" for civil bulk (lead case)
 
 **Date**: 2026-12-15
-**Refs read**: `cpp-context-defence` origin/main (no `team/bulk` on remote; local `team/bulk` created from main for this spec), `cpp-context-progression` origin/team/civil-bulk, `cpp-ui-home` origin/team/civil-bulk, `cpp-ui-defence` origin/main. Knowledge base: `cp-meta-arch` (main), `cp-knowledge-store` graph (built 2026-11-10).
+**Refs read**: `cpp-context-defence` origin/main at the time of research on 2026-12-15 (development is now on `team/civil-bulk`), `cpp-context-progression` origin/team/civil-bulk, `cpp-ui-home` origin/team/civil-bulk, `cpp-ui-defence` origin/main. Knowledge base: `cp-meta-arch` (main), `cp-knowledge-store` graph (built 2026-11-10).
 **Sources**: Jira CAD-1943 (+ comments), CAD-1837 (withdrawn bug, curl evidence), CAD-911 (parent), Confluence *Civils Tranche 2 (including BULK) gaps/things to do* (page 275193389, v28).
 
 ---
@@ -74,3 +74,59 @@ These are the subscriptions-descriptor matches in the local fleet: `cpp-context-
 
 - cp-meta-arch does not record that progression suppresses `public.progression.prosecution-case-created` for group cases, or that defence therefore holds no bulk cases. Candidate `registry/gaps.md` entry, or an addition to `changes/2026-11-civil-cases/current-state.md`.
 - The knowledge-store graph (2026-11-10) predates CAD-2009 (`group-created-from-moved-cases`).
+
+## 10. D1 options analysis (2026-12-16; code-read, not run)
+
+Refs: `cpp-context-progression` team/civil-bulk @ 6727985e56, `cpp-context-prosecution-casefile` @ 576857ad, `cpp-context-prosecution-casefile-dlrm` @ 12ca71c, `cpp-context-defence` team/civil-bulk.
+
+**Facts established**
+- The group suppression (`ProgressionEventProcessor.java:68`, `if (isNull(prosecutionCase.getGroupId()))`) dates from the initial migrated-source commit (27b2bf2ad4, 2025-12-17). The reason isn't recorded.
+- `public.progression.prosecution-case-created` consumers: defence, PCF and PCF-DLRM.
+  - PCF `handleProsecutionCaseCreated` → `accept-case` on the **caseId** stream. PCF keeps group cases on the **groupId** stream (`AcceptGroupCaseHandler` → `GroupProsecutionCaseFile.acceptGroupCases`). `ProsecutionCaseFile.acceptCase` only emits when `isProsecutionReceived()`, so for a lead it is most likely a no-op plus an extra progression query. This is unproven.
+  - PCF-DLRM only acts when `migrationSourceSystem` is set, so it's a no-op for bulk.
+- `public.progression.group-prosecution-cases-created {groupId}` is raised from `CourtProceedingsInitiatedProcessor`. The case events and `court-proceedings-initiated` are appended in the same command (`InitiateCourtProceedingsForGroupCasesHandler.java:58-59`). The progression viewstore is projected separately, so a defence query on that event can race the viewstore (option B). PCF's schema for this event has no `additionalProperties: false`, so an additive field is safe (option E).
+- Progression makes every case searchable on creation, group cases included (`ProsecutionCaseEventListener.java:95-105` → `makeSearchable`). `progression.query.case-exist-by-caseurn` returns `{caseId}` from the first search row (`ProsecutionCaseQuery.java:714-729`). Its access rule allows "System Users" (`query-access-control.drl:231`).
+- `progression.query.prosecutioncase` returns the stored `ProsecutionCase` payload, which includes `groupId`, `isGroupMember` and `isGroupMaster` (`ProsecutionCaseQuery.java:299+`).
+- Defence's shared `defence-external-query-service` `ProgressionService` already makes admin requests to progression, from both the query API and the view. The prosecutor org match already calls progression at search time.
+- Prosecutor URN resolution points: `DefenceQueryView.java:367` (assignment), `CpsCaseAccessQueryApi.java:195` and `CpsCaseAccessQueryView.java:313` (CAAG). All go through `DefenceQueryService.getCaseId(urn)` → `defence_case`.
+
+**Options**
+
+| | Mechanism | Repos | D2 work | D3 work | Est. |
+|---|---|---|---|---|---|
+| A | Unsuppress the existing event for the lead | progression, defence (+ PCF check) | yes | yes | ~6d |
+| B | Defence subscribes to `group-prosecution-cases-created`, then queries | defence | yes | yes | ~6.5d + race handling |
+| C | New `group-master-case-created` | progression, defence | yes | yes | ~9.25d |
+| **D** | **Prosecutor-only URN fallback to progression; accept group master only; store nothing** | **defence** | **none** | **none (by construction)** | **~3.5–4d** |
+| E | Additive `leadProsecutionCase` on `group-prosecution-cases-created` | progression, defence | yes | yes | ~8.5d |
+| F | Private event, or UI → progression directly | — | — | — | rejected |
+
+**Decision**: D (user, 2026-12-16). The duplicate-URN point (`case-exist-by-caseurn` returns the first row) was closed by the user on 2026-12-16: a bulk lead URN is never shared with another case (spec FR7, plan DF1).
+
+## 11. Advocate assignment journey vs option D (2026-12-16; code-read, not run)
+
+Refs: `cpp-context-defence` team/civil-bulk, `cpp-ui-defence` main, `cpp-ui-home` main, cp-meta-arch `capabilities/give-defence-and-advocates-access/how-it-works.md` (§ "CPS assignment is the prosecution route").
+
+**Who can assign**: `defence.command.advocate.assign-case`, `…remove-case-assignment` and `…assign-case-by-hearing-listing` are granted to `CPS` **and** `Non CPS Prosecutors` (`command-grant-case-access.drl`). The primed non-CPS role carries the assign-by-URN and assign-by-hearing-date permissions. So an LA prosecutor can instruct an advocate.
+
+**Journey as built**
+
+| Step | Where | Resolves the case via |
+|---|---|---|
+| Home "Assign a case" (`defence-assignCase` → `/defence/assign-case`) → `FindCaseContainer` → `findCpsCase({urn})` | `cpp-ui-home` `user-service-feature-url.pipe.ts`; `cpp-ui-defence` `find-case.container.ts:42` | `defence.query.case-for-prosecutor-assignment`, **the same query as find-non-cps-case** |
+| On success (not `isNonCps`, not advocate) → `/assign-case/grant-access/{caseId}` | `assign-case-cps.effects.ts:70-72` | — |
+| Grant-access guard: `defence.query.case-cps-assignees` by caseId, plus the case details | `grant-access.guard.ts` | caseId (no `defence_case` lookup) |
+| Submit → `defence.command.advocate.assign-case` `{caseIds, assigneeEmailId}` | `defence.service.ts:251-263` | — |
+| Command API enrich: `progressionService.getProsecutionCaseAuthority(caseId)`, then org match `validateNonCPSUserOrg`, then `isAssigneeDefendingTheCase` | `CaseAccessCommandApi.java:157-205` | **progression by caseId**, not `defence_case` |
+| Handler → `Advocate` aggregate (stream = assignee userId) → `assignCase` events | `CaseAccessCommandHandler.java:64-97` | — |
+| Listener → `prosecution_organisation_access` / `prosecution_advocate_access` keyed by `case_id` | `ProsecutionAdvocateAccessEventListener.java` | No FK to `defence_case` (FKs only to `assignment_user_details` and between the two access tables) |
+| Advocate: Home "advocate access" → `find-advocate-case` → `findCpsCase({urn, advocate:true})` → `advocate.query.role-in-case` | `find-advocate-case.container.ts:42`, `defence.service.ts:230-240` | `CpsCaseAccessQueryView.findAdvocatesRoleInCase:232-238` → **`defenceQueryService.getCaseId(urn)` → `defence_case`** |
+| Advocate CAAG `advocate.query.prosecutioncase-prosecutor-caag` → `isNotInAdvocateRole` → role-in-case by URN | `CpsCaseAccessQueryApi.java:191-201, 395-407` | `defence_case` (via role-in-case), plus the URN → caseId resolution at :195 |
+
+**Effect of option D as currently specified (FR1/FR2)**
+- The fallback sits in `case-for-prosecutor-assignment`, which the "Assign a case" screen shares. So an org-matched LA prosecutor **can** reach grant-access for a bulk lead and assign an advocate. The command succeeds, because it validates through progression by caseId, and the access rows are written keyed by the lead's caseId.
+- The assigned advocate then searches the lead URN. `role-in-case` resolves the URN through `defence_case` and gets null. `getAdvocateRole(caseId=null)` finds no prosecuting assignment, so the advocate sees "Case not found". The advocate CAAG fails the same way.
+- Result: **a half-working journey.** The prosecutor sees "access granted", but the advocate cannot open the case. Decision D7 in the spec resolves this.
+- Assign-by-hearing (`assign-case-by-hearing-listing`) selects cases from a hearing list by caseId. It doesn't use `case-for-prosecutor-assignment`, so it may already let a bulk lead be selected. Not traced further; verify in U1/QA.
+- Lead change: an assignment is keyed to the lead's caseId at the time of assignment. If that case leaves the group, it becomes an individual case registered in defence and the assignment stays with it. The new lead has no assignment.
+- Decision #4 (no defence access to bulk) is about **defence** users. A prosecution advocate instructed by the prosecutor is prosecution-side, so the decision doesn't cover this case. It's a scope question for the BA (D7).
